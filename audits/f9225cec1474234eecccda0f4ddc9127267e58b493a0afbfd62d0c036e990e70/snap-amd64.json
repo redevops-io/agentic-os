@@ -1,0 +1,139 @@
+{
+ "artifact_sha256": "f9225cec1474234eecccda0f4ddc9127267e58b493a0afbfd62d0c036e990e70",
+ "audited_at": "2027-01-02T10:36:32Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "runner run 53280847988 shots/sn1-started.txt 00d3731147cd59b2; run 53279401216 (key-lost variant) steps.txt",
+   "id": "SN-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (owner ruling 2027-01-02; Major by the false-credential-statement rule, ruled Minor by the owner): Keyring named as cause and remedy in the snap's key-file store (10.1 mismatch, key lost, 9.2 unavailable); seen on amd64: key file replaced, Start & open says the keys were locked with a different key 'than the one your desktop's keyring gave the app now... If the app's item in your keyring was replaced or removed, restore it'"
+  },
+  {
+   "evidence": "runner run 53280847988 views.txt da9a0f3c547e9730 (launcher AI agents, 10:03), shots/up2-agents-after.txt 8da63df9cef858fb; diagnostic run 53282871380 agdiag.txt 21578c176fa4f9f3 (after a reload: Connected, settings updated)",
+   "id": "SN-5",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (owner ruling 2027-01-02; Major by the false-status rule, ruled Minor by the owner): after an upgrade, an agent whose client already uses the new settings is shown as 'Needs new settings' / 'Its client's settings no longer lead to this app' in a later run of the app (until it reaches that run again): the new settings are kept only when an in-app Agents listing runs while the agent is seen, and the Agents page does not refetch on navigation (stale 'Needs new settings' seconds after the agent reached the app)"
+  },
+  {
+   "evidence": "runner run 53279401216 shots/U2-today.txt bdecaf56ed71a745 (button state); arm64 a-snap/shots/f1-page.txt b68fc865",
+   "id": "SN-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "Not-signed-in page: once the page has asked, the text still points to 'the button below', which the code has replaced; 'press Start & open' loops on the strict snap"
+  },
+  {
+   "evidence": "arm64 a-snap/shots/g7-folders-launcher.png eee4c379",
+   "id": "SN-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Folders view lists only the portal path it tells the user not to use (cited from arm64, same code; the portal chooser is not available on the runner)"
+  },
+  {
+   "evidence": "runner run 53280847988 uninstall-d.txt dcaa114d35abd27f",
+   "id": "SN-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Retention text omits snapd's automatic snapshot on snap remove (L-4 class); seen on amd64: default remove keeps snapshot set 1 (364 kB)"
+  },
+  {
+   "evidence": "runner run 53280847988 views.txt da9a0f3c547e9730",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher agents list prefixes grants with 'May read:'"
+  },
+  {
+   "evidence": "runner run 53280847988 steps.txt 277489eec04c419f (ACTIVITY lines)",
+   "id": "L-16",
+   "severity": "minor",
+   "status": "open",
+   "title": "Activity empty after approved installs ('Done and verified')"
+  },
+  {
+   "evidence": "arm64 a-snap/shots/e1-wrong-key.txt 7e34b15a",
+   "id": "L-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "401 framed as 'did not answer like a model server' (cited from arm64, same code)"
+  },
+  {
+   "evidence": "runner run 53280847988 shots/U1-context.txt 1be9b7d8fc53568b",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Cmd-K hint on Linux"
+  },
+  {
+   "evidence": "runner run 53280847988 shots/U1-overview.txt ecf2f1d1bded51b6",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' over five steps"
+  },
+  {
+   "evidence": "runner run 53280847988 views.txt da9a0f3c547e9730",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "runner run 53280847988 views.txt da9a0f3c547e9730",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names ('Today · ReDevOps' before sign-in, 'ReDevOps — device readiness')"
+  },
+  {
+   "evidence": "runner run 53280847988 shots/U1-models-test0.txt 8df2a443530c838b",
+   "id": "SNAP-c6",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "127.0.0.1 labelled 'Inside your network'"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 6,
+  "major": 0,
+  "minor": 7
+ },
+ "harness": {
+  "commit": "a911101de602e286262627fa17fd5f3e8e3ac726",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "id": "H-10",
+   "note": "H-10"
+  },
+  {
+   "id": "H-11",
+   "note": "H-11"
+  },
+  {
+   "id": "H-12",
+   "note": "H-12: run 53279401216: a privileged new-tab page in the runner's Firefox stopped browser.py (live()), so the web steps of that run failed; fixed by tabs.py and a Firefox policy (run 53280847988)"
+  },
+  {
+   "id": "H-13",
+   "note": "H-13: run 53279401216: ensure.py opened a second tab that had not asked to be signed in, so no code was shown; fixed (the app's own tab is used; devsign presses 'Ask the app window to sign this page in' when shown)"
+  },
+  {
+   "id": "H-14",
+   "note": "H-14: the runner has no xdg-desktop-portal session service, so the Folders chooser could not be exercised there (cited from arm64)"
+  }
+ ],
+ "os_version": "Ubuntu 24.04.5 (x86_64): GitHub-hosted ubuntu-24.04 runner (image 20261129.29.1) and a local qemu VM",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/f9225cec1474234eecccda0f4ddc9127267e58b493a0afbfd62d0c036e990e70/snap-amd64.md",
+ "report_sha256": "abda3bfff4325593e24e46696bcf3ca8920e0f16efe48cf77d1aaf637ae7c027",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}

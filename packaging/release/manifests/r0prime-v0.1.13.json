@@ -3103,6 +3103,2969 @@
      "build_artifact": "linux-appimage-sources"
     }
    ]
+  },
+  "snap": {
+   "status": "qualified",
+   "channel": "snap-store",
+   "source": {
+    "commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e",
+    "tree": "2734f86c5b9d4daf16ef39cc7ccb3f0c0145c5b8"
+   },
+   "build": [
+    {
+     "workflow": "snap-railsapps.yml",
+     "run_id": "53044297311",
+     "artifacts": [
+      "snap-amd64",
+      "snap-arm64",
+      "snap-sources"
+     ]
+    }
+   ],
+   "artifacts": [
+    {
+     "file": "railsapps_0.1.12_amd64.snap",
+     "role": "installer",
+     "variant": "linux-amd64 (snap)",
+     "sha256": "f9225cec1474234eecccda0f4ddc9127267e58b493a0afbfd62d0c036e990e70",
+     "size": 205631488,
+     "build_artifact": "snap-amd64",
+     "qualification": [
+      {
+       "kind": "real-build-audit",
+       "path": "audits/f9225cec1474234eecccda0f4ddc9127267e58b493a0afbfd62d0c036e990e70/snap-amd64.json",
+       "sha256": "782d4dada1f64a26c5b08939d621d78e3cd5b879b3c6c972cd308b0606675648",
+       "harness": "git:a911101de602e286262627fa17fd5f3e8e3ac726"
+      }
+     ]
+    },
+    {
+     "file": "railsapps_0.1.12_arm64.snap",
+     "role": "installer",
+     "variant": "linux-arm64 (snap)",
+     "sha256": "164df559a1a9661147433a74c4b97372b44fac50d0388b6e9eaf3589cfa17358",
+     "size": 186122240,
+     "build_artifact": "snap-arm64",
+     "qualification": [
+      {
+       "kind": "real-build-audit",
+       "path": "audits/164df559a1a9661147433a74c4b97372b44fac50d0388b6e9eaf3589cfa17358/snap-arm64.json",
+       "sha256": "8e542602771ff1c131feadb408381c271b0c8e272267266cb9e4d23966de7e4f",
+       "harness": "git:a911101de602e286262627fa17fd5f3e8e3ac726"
+      }
+     ]
+    },
+    {
+     "file": "snap-inventory-amd64.json",
+     "role": "source-inventory",
+     "sha256": "adfdbee3a41b1b80e70eb9e9feb7fc96a3e94f66b5b65f52f00d215af824a464",
+     "size": 5021901,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "snap-inventory-arm64.json",
+     "role": "source-inventory",
+     "sha256": "651187f987fcab0817016e359b179206aca578961849e14a27199793350b0768",
+     "size": 5023370,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "snap-sources-index.json",
+     "asset": "snap-sources-index.json",
+     "role": "source-index",
+     "sha256": "1f5caeff962256324d6a5d930c9f224ebab43364c8f9fd7e77455424a0e09117",
+     "size": 171698,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aalib_1.4p5-51.1.debian.tar.xz",
+     "asset": "aalib_1.4p5-51.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "15ca4a195c02f23c11bc6b6d372c07ed16a8f76fe306a2e4123bf5f939f70332",
+     "size": 17368,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aalib_1.4p5-51.1.dsc",
+     "asset": "aalib_1.4p5-51.1.dsc",
+     "role": "source",
+     "sha256": "f4c63901ad54b05d088a2bf7e637f7c032330b0b96a71272954afd811300dbbe",
+     "size": 2020,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aalib_1.4p5.orig.tar.gz",
+     "asset": "aalib_1.4p5.orig.tar.gz",
+     "role": "source",
+     "sha256": "fbddda9230cf6ee2a4f5706b4b11e2190ae45f5eda1f0409dc4f99b35e0a70ee",
+     "size": 391028,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "adduser_3.137ubuntu1.dsc",
+     "asset": "adduser_3.137ubuntu1.dsc",
+     "role": "source",
+     "sha256": "3f9e61ffef61902c9eaf1c8738bb987ff882dbba2d22385fccefaa3fcd53a77b",
+     "size": 1862,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "adduser_3.137ubuntu1.tar.xz",
+     "asset": "adduser_3.137ubuntu1.tar.xz",
+     "role": "source",
+     "sha256": "f4b0669a5731e1a63fc6eb56a8a4b9e54b19d76ed6c819bf48c1028790e395f3",
+     "size": 280408,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "adwaita-icon-theme_46.0-1.debian.tar.xz",
+     "asset": "adwaita-icon-theme_46.0-1.debian.tar.xz",
+     "role": "source",
+     "sha256": "50e9baaa96fd0fdd316a48b474cd955b4e5009e102751d7ea3379460f702373b",
+     "size": 44900,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "adwaita-icon-theme_46.0-1.dsc",
+     "asset": "adwaita-icon-theme_46.0-1.dsc",
+     "role": "source",
+     "sha256": "bacc24d24c00cb65e1b3b8692d0f96a85503c9ff1c65efcd10c68ff0bff8eac9",
+     "size": 2231,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "adwaita-icon-theme_46.0.orig.tar.xz",
+     "asset": "adwaita-icon-theme_46.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "4bcb539bd75d64da385d6fa08cbaa9ddeaceb6ac8e82b85ba6c41117bf5ba64e",
+     "size": 4596936,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aspell_0.60.8.1-1build1.debian.tar.xz",
+     "asset": "aspell_0.60.8.1-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "6d3793ee4b605bacae16b97e9c33ecc9e1bd3df37f2024cf637e4fc48fe20135",
+     "size": 25632,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aspell_0.60.8.1-1build1.dsc",
+     "asset": "aspell_0.60.8.1-1build1.dsc",
+     "role": "source",
+     "sha256": "7fcf9ac683c2ad2099d2264d653cf732e3e4cfd203df83f67b466675de4465ef",
+     "size": 2473,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aspell_0.60.8.1.orig.tar.gz",
+     "asset": "aspell_0.60.8.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "d6da12b34d42d457fa604e435ad484a74b2effcd120ff40acd6bb3fb2887d21b",
+     "size": 3567205,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "aspell_0.60.8.1.orig.tar.gz.asc",
+     "asset": "aspell_0.60.8.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "fb284b44f1853adf456aaf271afa3fe0a23459b587e2fdb17fc9fe08bfff83a0",
+     "size": 181,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "at-spi2-core_2.52.0-1build1.debian.tar.xz",
+     "asset": "at-spi2-core_2.52.0-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "20bda0a6815fb1e7c6ca286a02b4b70aaa706f304664aad30bd88a4ee163b91c",
+     "size": 19940,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "at-spi2-core_2.52.0-1build1.dsc",
+     "asset": "at-spi2-core_2.52.0-1build1.dsc",
+     "role": "source",
+     "sha256": "16b82af63769eefb96343366f34545f2af2de5c3661c83293f50969de7fa450a",
+     "size": 3906,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "at-spi2-core_2.52.0.orig.tar.xz",
+     "asset": "at-spi2-core_2.52.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "0ac3fc8320c8d01fa147c272ba7fa03806389c6b03d3c406d0823e30e35ff5ab",
+     "size": 574684,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "avahi_0.8-13ubuntu6.3.debian.tar.xz",
+     "asset": "avahi_0.8-13ubuntu6.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "b08276292dad8b4d882064e91e9dab73f7d68e75d8ab8d2232fc8861b4071b1f",
+     "size": 54736,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "avahi_0.8-13ubuntu6.3.dsc",
+     "asset": "avahi_0.8-13ubuntu6.3.dsc",
+     "role": "source",
+     "sha256": "9b6a409d580ca3bf92f8b90ad794c04b118726042a7c9e9f4420e1fde6e4dc52",
+     "size": 4158,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "avahi_0.8.orig.tar.gz",
+     "asset": "avahi_0.8.orig.tar.gz",
+     "role": "source",
+     "sha256": "060309d7a333d38d951bc27598c677af1796934dbd98e1024e7ad8de798fedda",
+     "size": 1591458,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1-1build2.debian.tar.xz",
+     "asset": "ayatana-ido_0.10.1-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "8e7dc1bf8263ecf8a8827ec85e6a2e44aa544334f6df1137685aed4308f6bf12",
+     "size": 15372,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1-1build2.dsc",
+     "asset": "ayatana-ido_0.10.1-1build2.dsc",
+     "role": "source",
+     "sha256": "0360105aa8a769a8b0b25c90c532c42579c738f11ec2908e3f394b56b5c8feb1",
+     "size": 2726,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1.orig.tar.gz",
+     "asset": "ayatana-ido_0.10.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "53dd289b2d850211b48e8b1924834e14c45dbe9e9a74be36e556cd1e23e9a376",
+     "size": 116635,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ayatana-ido_0.10.1.orig.tar.gz.asc",
+     "asset": "ayatana-ido_0.10.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "a3ef1a00ff3cf9f6e4ea5cb3c19516b41ff503c2ed509832b04bc9a1f0345f5b",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "bubblewrap_0.9.0-1ubuntu0.3.debian.tar.xz",
+     "asset": "bubblewrap_0.9.0-1ubuntu0.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "4d6c71db380bb69d19a09501bd5caec92e46bf54c7f505805e75687daf783939",
+     "size": 14316,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "bubblewrap_0.9.0-1ubuntu0.3.dsc",
+     "asset": "bubblewrap_0.9.0-1ubuntu0.3.dsc",
+     "role": "source",
+     "sha256": "c8e38ca3ed20c269fc7e79a069fb329c0928ad7efaca098b07b50f7283599f24",
+     "size": 2721,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "bubblewrap_0.9.0.orig.tar.xz",
+     "asset": "bubblewrap_0.9.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "c6347eaced49ac0141996f46bba3b089e5e6ea4408bc1c43bab9f2d05dd094e1",
+     "size": 118984,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "bubblewrap_0.9.0.orig.tar.xz.asc",
+     "asset": "bubblewrap_0.9.0.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "355568011016d6d5592c13830778a9b06365926f6478ae43e51b2ab5c3bc3c92",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cairo_1.18.0-3build1.debian.tar.xz",
+     "asset": "cairo_1.18.0-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "0f5853ec9851bdbedfb4a45221baa0fae44e3bf7ed1492826e1b8459b610355c",
+     "size": 29880,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cairo_1.18.0-3build1.dsc",
+     "asset": "cairo_1.18.0-3build1.dsc",
+     "role": "source",
+     "sha256": "873d57c66682a2bd419a696c4d47df5f27888c6fab022ce88e885c3b394d5b75",
+     "size": 2780,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cairo_1.18.0.orig.tar.xz",
+     "asset": "cairo_1.18.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "243a0736b978a33dee29f9cca7521733b78a65b5418206fef7bd1c3d4cf10b64",
+     "size": 33761148,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cdparanoia_3.10.2_debian-14build3.debian.tar.xz",
+     "asset": "cdparanoia_3.10.2_debian-14build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "c3bbef781e1cfa0c4c1a7042390aa0f66da4d27f9c7dc5e2414a32c74cee3d4f",
+     "size": 61796,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cdparanoia_3.10.2_debian-14build3.dsc",
+     "asset": "cdparanoia_3.10.2_debian-14build3.dsc",
+     "role": "source",
+     "sha256": "1c005bd38d4442dcbcb446daa63d8a22d628b6efdf07325aad878d998d9cdd2a",
+     "size": 2334,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cdparanoia_3.10.2_debian.orig.tar.gz",
+     "asset": "cdparanoia_3.10.2_debian.orig.tar.gz",
+     "role": "source",
+     "sha256": "402f8b8b4370dbdc276dfd624f768956d212893542a91ecbaa6b4206b2afef03",
+     "size": 178436,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "certifi-2026.10.19.tar.gz",
+     "asset": "certifi-2026.10.19.tar.gz",
+     "role": "source",
+     "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+     "size": 137598,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "colord_1.4.7-1build2.debian.tar.xz",
+     "asset": "colord_1.4.7-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "207b1db79b231c22215c438e46c4140f934fa4ca28bd44ce9851ea20131857db",
+     "size": 32572,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "colord_1.4.7-1build2.dsc",
+     "asset": "colord_1.4.7-1build2.dsc",
+     "role": "source",
+     "sha256": "298cc8c68b0cb93adfe90db6ba9a16208dc7ccb372dbaa528dfbfdad30709e4d",
+     "size": 3592,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "colord_1.4.7.orig.tar.xz",
+     "asset": "colord_1.4.7.orig.tar.xz",
+     "role": "source",
+     "sha256": "de02d9910634ae159547585cec414e450f711c27235453b4f9b38a9f2361a653",
+     "size": 1799168,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "colord_1.4.7.orig.tar.xz.asc",
+     "asset": "colord_1.4.7.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "d5978308314fa371dc18da192db7182e3710d479d8dcc378f4ccb07b11459b60",
+     "size": 488,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "containerd-app_2.2.1-0ubuntu1_24.04.4.debian.tar.xz",
+     "asset": "containerd-app_2.2.1-0ubuntu1_24.04.4.debian.tar.xz",
+     "role": "source",
+     "sha256": "bcd4f512b411a75f5815d1aaaa6277b43e1bbe1966071a1d5022801303ceb107",
+     "size": 32900,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "containerd-app_2.2.1-0ubuntu1_24.04.4.dsc",
+     "asset": "containerd-app_2.2.1-0ubuntu1_24.04.4.dsc",
+     "role": "source",
+     "sha256": "f258212119a014dfd66c63cfd017a8e7f0c5e0356b3cfcaa7bf9d69dfba1085d",
+     "size": 2157,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "containerd-app_2.2.1.orig.tar.gz",
+     "asset": "containerd-app_2.2.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "af5707a26891486332142cc0ade4f0c543f707d3954838f5cecee73b833cf9b4",
+     "size": 11492859,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cssparser-0.36.0.crate",
+     "asset": "cssparser-0.36.0.crate",
+     "role": "source",
+     "sha256": "dae61cf9c0abb83bd659dab65b7e4e38d8236824c85f0f804f173567bda257d2",
+     "size": 56357,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cssparser-macros-0.6.1.crate",
+     "asset": "cssparser-macros-0.6.1.crate",
+     "role": "source",
+     "sha256": "13b588ba4ac1a99f7f2964d24b3d896ddc6bf847ee3855dbd4366f058cfcd331",
+     "size": 7914,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cups_2.4.7-1.2ubuntu7.17.debian.tar.xz",
+     "asset": "cups_2.4.7-1.2ubuntu7.17.debian.tar.xz",
+     "role": "source",
+     "sha256": "fc576f4dc7c0d3b3f307223155d82b7214fa7865b42a6849712dc60403535917",
+     "size": 446992,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cups_2.4.7-1.2ubuntu7.17.dsc",
+     "asset": "cups_2.4.7-1.2ubuntu7.17.dsc",
+     "role": "source",
+     "sha256": "96dd8c2cb46330e33cff62f0490e6ec1066306a7ade2789dfe8faef58457aefe",
+     "size": 3192,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cups_2.4.7.orig.tar.gz",
+     "asset": "cups_2.4.7.orig.tar.gz",
+     "role": "source",
+     "sha256": "dd54228dd903526428ce7e37961afaed230ad310788141da75cebaa08362cf6c",
+     "size": 8134809,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "curl_8.5.0-2ubuntu10.18.debian.tar.xz",
+     "asset": "curl_8.5.0-2ubuntu10.18.debian.tar.xz",
+     "role": "source",
+     "sha256": "752fe110d5ccf258b8054ad87e2c2f33ee03e1b4133eb323ed04af77a713cb92",
+     "size": 100396,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "curl_8.5.0-2ubuntu10.18.dsc",
+     "asset": "curl_8.5.0-2ubuntu10.18.dsc",
+     "role": "source",
+     "sha256": "14478d20929b3e3869220a722340de378dd1c4b30ee98634efb2ce2b33ba59d2",
+     "size": 3058,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "curl_8.5.0.orig.tar.gz",
+     "asset": "curl_8.5.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "05fc17ff25b793a437a0906e0484b82172a9f4de02be5ed447e0cab8c3475add",
+     "size": 4372979,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cyrus-sasl2_2.1.28_dfsg1-5ubuntu3.2.debian.tar.xz",
+     "asset": "cyrus-sasl2_2.1.28_dfsg1-5ubuntu3.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "4dae4ab104164a280cde16ce8c682c244df5971555711409d3923d34b592b6b4",
+     "size": 98784,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cyrus-sasl2_2.1.28_dfsg1-5ubuntu3.2.dsc",
+     "asset": "cyrus-sasl2_2.1.28_dfsg1-5ubuntu3.2.dsc",
+     "role": "source",
+     "sha256": "00dfb952479414b610a08fc9d9ad46e2346933fe60f9eb11753f5a22158f0ff4",
+     "size": 3502,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "cyrus-sasl2_2.1.28_dfsg1.orig.tar.xz",
+     "asset": "cyrus-sasl2_2.1.28_dfsg1.orig.tar.xz",
+     "role": "source",
+     "sha256": "e796a5d85d1a85e1b433d43504e467f9075c7ebc0b45730a3996cf11b1deada4",
+     "size": 794540,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "dconf_0.40.0-4ubuntu0.1.debian.tar.xz",
+     "asset": "dconf_0.40.0-4ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "5ff0fb472fd6a451142c052ebe06df43444a57a42c305af89036c7c5265776d6",
+     "size": 12104,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "dconf_0.40.0-4ubuntu0.1.dsc",
+     "asset": "dconf_0.40.0-4ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "fc203d2c4d398304eeed43ba53292e6e4fc952bb4259c7ffc6dc41b2f237711b",
+     "size": 2810,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "dconf_0.40.0.orig.tar.xz",
+     "asset": "dconf_0.40.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "cf7f22a4c9200421d8d3325c5c1b8b93a36843650c9f95d6451e20f0bcb24533",
+     "size": 117764,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "debconf_1.5.86ubuntu1.dsc",
+     "asset": "debconf_1.5.86ubuntu1.dsc",
+     "role": "source",
+     "sha256": "fc3475b7134c7780b34d21dde63bea3be2a225215a3e9f9c90e27df40189f1bc",
+     "size": 2030,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "debconf_1.5.86ubuntu1.tar.xz",
+     "asset": "debconf_1.5.86ubuntu1.tar.xz",
+     "role": "source",
+     "sha256": "1a50d1697b9c36b3600d1746b6a47864ed4adfd26c3d180f2d2b1286ad51c6f4",
+     "size": 574112,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "dictionaries-common_1.29.7.dsc",
+     "asset": "dictionaries-common_1.29.7.dsc",
+     "role": "source",
+     "sha256": "1810ee5446bcdeb801afed52c940acb6aa7380148626c89b8b03896096de1566",
+     "size": 1892,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "dictionaries-common_1.29.7.tar.xz",
+     "asset": "dictionaries-common_1.29.7.tar.xz",
+     "role": "source",
+     "sha256": "07096a38720e9ef0c072c96dcff56f5eb1f673512d7289af3ba5f694d7f88a44",
+     "size": 289900,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "docker-compose-v2_2.40.3_ds1-0ubuntu1_24.04.1.debian.tar.xz",
+     "asset": "docker-compose-v2_2.40.3_ds1-0ubuntu1_24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "965b3ad17aa03ead6eea48cb611b2d2a328ac4e1e249ef0694c3d9e25f505820",
+     "size": 14452,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "docker-compose-v2_2.40.3_ds1-0ubuntu1_24.04.1.dsc",
+     "asset": "docker-compose-v2_2.40.3_ds1-0ubuntu1_24.04.1.dsc",
+     "role": "source",
+     "sha256": "c64ae12177225d63bc8434c5275b003793a9de95d287724d45e1aebdfcf26ce3",
+     "size": 2139,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "docker-compose-v2_2.40.3_ds1.orig.tar.xz",
+     "asset": "docker-compose-v2_2.40.3_ds1.orig.tar.xz",
+     "role": "source",
+     "sha256": "f1292806d4c00cc831c6236b35410801b9adf3209d448f7db228d5df2197d4b2",
+     "size": 6741400,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "docker.io-app_29.1.3-0ubuntu3_24.04.2.debian.tar.xz",
+     "asset": "docker.io-app_29.1.3-0ubuntu3_24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "bae2ae50512ead69e4cb9c17fa54a9277fcc4d0875569d24f9caff115295cdb6",
+     "size": 2674920,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "docker.io-app_29.1.3-0ubuntu3_24.04.2.dsc",
+     "asset": "docker.io-app_29.1.3-0ubuntu3_24.04.2.dsc",
+     "role": "source",
+     "sha256": "8ab6ee37467621f77af7a8f826ee5f63d6914788955808a02ff3d12f6aa22b5f",
+     "size": 2429,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "docker.io-app_29.1.3.orig.tar.gz",
+     "asset": "docker.io-app_29.1.3.orig.tar.gz",
+     "role": "source",
+     "sha256": "c141c822c60b4ee4f8caaba1b0676beaaa1e60b5a0421e36bac0245f72de6054",
+     "size": 26805625,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "dtoa-short-0.3.5.crate",
+     "asset": "dtoa-short-0.3.5.crate",
+     "role": "source",
+     "sha256": "cd1511a7b6a56299bd043a9c167a6d2bfb37bf84a6dfceaba651168adfb43c87",
+     "size": 8287,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "elfutils_0.190-1.1ubuntu0.2.debian.tar.xz",
+     "asset": "elfutils_0.190-1.1ubuntu0.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "7910aa758903c2d702a32b4b63ddc563e95a0024b5f21551e917bd2034c91a2f",
+     "size": 49520,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "elfutils_0.190-1.1ubuntu0.2.dsc",
+     "asset": "elfutils_0.190-1.1ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "e99a910dce4a8852a54007deed21d3b622849001771c4c128dc168751eec318c",
+     "size": 3369,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "elfutils_0.190.orig.tar.bz2",
+     "asset": "elfutils_0.190.orig.tar.bz2",
+     "role": "source",
+     "sha256": "8e00a3a9b5f04bc1dc273ae86281d2d26ed412020b391ffcc23198f10231d692",
+     "size": 9162766,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "emacsen-common_3.0.5.dsc",
+     "asset": "emacsen-common_3.0.5.dsc",
+     "role": "source",
+     "sha256": "7d111f2416fd16ff56491690c4a96931442c93eb94d510e179572424fa805adf",
+     "size": 1463,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "emacsen-common_3.0.5.tar.xz",
+     "asset": "emacsen-common_3.0.5.tar.xz",
+     "role": "source",
+     "sha256": "c17e19d6fcbbafc383dbe26c62cc9ee1dd4dc6220bd1ae70103f8ae5a2211580",
+     "size": 16460,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "enchant-2_2.3.3-2build2.debian.tar.xz",
+     "asset": "enchant-2_2.3.3-2build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "3f372adfff1c5dc54eca49d1879950ebc564f8d268c987ab1f8703d9105e2dad",
+     "size": 10624,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "enchant-2_2.3.3-2build2.dsc",
+     "asset": "enchant-2_2.3.3-2build2.dsc",
+     "role": "source",
+     "sha256": "6d013c0fa175ca3cb491e6cd0e3c09ffa69fc726894f88e0ded65eac1e65f6d5",
+     "size": 2525,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "enchant-2_2.3.3.orig.tar.gz",
+     "asset": "enchant-2_2.3.3.orig.tar.gz",
+     "role": "source",
+     "sha256": "3da12103f11cf49c3cf2fd2ce3017575c5321a489e5b9bfa81dd91ec413f3891",
+     "size": 990877,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "flac_1.4.3_ds-2.1ubuntu2.debian.tar.xz",
+     "asset": "flac_1.4.3_ds-2.1ubuntu2.debian.tar.xz",
+     "role": "source",
+     "sha256": "b295c764278488a05371ccd210b016a1e84446d150a33e0efd166acef506762d",
+     "size": 17636,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "flac_1.4.3_ds-2.1ubuntu2.dsc",
+     "asset": "flac_1.4.3_ds-2.1ubuntu2.dsc",
+     "role": "source",
+     "sha256": "87f2c7e67791a4711f84ca624367f70980a8b499e1c1d493f52982b2027ad504",
+     "size": 2502,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "flac_1.4.3_ds.orig.tar.xz",
+     "asset": "flac_1.4.3_ds.orig.tar.xz",
+     "role": "source",
+     "sha256": "6ab48719bb60a38b391736518116b70ac55952963853ff27fc5206eb2bc108fc",
+     "size": 769468,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fontconfig_2.15.0-1.1ubuntu2.debian.tar.xz",
+     "asset": "fontconfig_2.15.0-1.1ubuntu2.debian.tar.xz",
+     "role": "source",
+     "sha256": "29ebacc2cd8f2d336150b3895feea8bb35e4340f7a34dfb37d915be76fb36b91",
+     "size": 30556,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fontconfig_2.15.0-1.1ubuntu2.dsc",
+     "asset": "fontconfig_2.15.0-1.1ubuntu2.dsc",
+     "role": "source",
+     "sha256": "3bf8ffe75d6932ba542646c6816b769d49f90c673bbd4ebc728e0e9622bcce0f",
+     "size": 2817,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fontconfig_2.15.0.orig.tar.xz",
+     "asset": "fontconfig_2.15.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "63a0658d0e06e0fa886106452b58ef04f21f58202ea02a94c39de0d3335d7c0e",
+     "size": 1447820,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fonts-dejavu_2.37-8.debian.tar.xz",
+     "asset": "fonts-dejavu_2.37-8.debian.tar.xz",
+     "role": "source",
+     "sha256": "2401402245dec8a59fc5f0f8eff76d203a38440797f7f223e1d044e07c2d41fb",
+     "size": 13176,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fonts-dejavu_2.37-8.dsc",
+     "asset": "fonts-dejavu_2.37-8.dsc",
+     "role": "source",
+     "sha256": "219f7f8fba98827caaa296520730171ec230d3090ed8b6d663edb66839b48847",
+     "size": 2156,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fonts-dejavu_2.37.orig.tar.bz2",
+     "asset": "fonts-dejavu_2.37.orig.tar.bz2",
+     "role": "source",
+     "sha256": "4b21c5203f792343d5e90ab1cb0cf07e99887218abe3d83cd9a98cea9085e799",
+     "size": 12050109,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fribidi_1.0.13-3build1.debian.tar.xz",
+     "asset": "fribidi_1.0.13-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "d6dd83149e92d0c335f56d5abebcad96591d291ad3d242efeeebcdab38dd20fc",
+     "size": 8992,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fribidi_1.0.13-3build1.dsc",
+     "asset": "fribidi_1.0.13-3build1.dsc",
+     "role": "source",
+     "sha256": "2df939e37ac9c71ed8de3c1dd55641f069fd2ed1bfa162e2ce03c819084ddbd1",
+     "size": 2439,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "fribidi_1.0.13.orig.tar.xz",
+     "asset": "fribidi_1.0.13.orig.tar.xz",
+     "role": "source",
+     "sha256": "7fa16c80c81bd622f7b198d31356da139cc318a63fc7761217af4130903f54a2",
+     "size": 1170100,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "cfece214c2fb790ef5f3baffb9a53e40618e7ae12d053610b251e94d77d08ade",
+     "size": 1950432,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.1.dsc",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.1.dsc",
+     "role": "source",
+     "sha256": "50950080874a6ec6780dd60c243e21d9cda9d736bb32bca98d16095d27cc01b5",
+     "size": 46930,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.2.debian.tar.xz",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "e403415c9a697e50e25ace2a0a0f462a01723bd23825e70e08c31c419564af36",
+     "size": 1951192,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0-4ubuntu2_24.04.2.dsc",
+     "asset": "gcc-14_14.2.0-4ubuntu2_24.04.2.dsc",
+     "role": "source",
+     "sha256": "a9e320890099ff59d9f20deaf2077ef70f33e444dbfb58336212f07577b4b0ad",
+     "size": 46925,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gcc-14_14.2.0.orig.tar.gz",
+     "asset": "gcc-14_14.2.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "768c314c11eeab56ccebb91eb42ec4a41122fa94f0d83400126401942622197b",
+     "size": 97158172,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.debian.tar.xz",
+     "asset": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.debian.tar.xz",
+     "role": "source",
+     "sha256": "e202f8bca1d36d940e533b85e0ae14dae1e30e9ba65a04829be6cfe752069656",
+     "size": 30160,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.dsc",
+     "asset": "gdk-pixbuf_2.42.10_dfsg-3ubuntu3.4.dsc",
+     "role": "source",
+     "sha256": "04606afd77d9037bb66965bb0675e27b62e0ac9a05b3245534458e9cc7ceb9b0",
+     "size": 3187,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gdk-pixbuf_2.42.10_dfsg.orig.tar.xz",
+     "asset": "gdk-pixbuf_2.42.10_dfsg.orig.tar.xz",
+     "role": "source",
+     "sha256": "46663e445468e92f4a0ca876b02aed4f8758595ee3acfaa6ef3ba2b29e1c1930",
+     "size": 6439240,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "glib-networking_2.80.0-1build1.debian.tar.xz",
+     "asset": "glib-networking_2.80.0-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "747ba889a1d2811195faddbb27921272a0fafde44b13e03ad4987e167ba0fab8",
+     "size": 12480,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "glib-networking_2.80.0-1build1.dsc",
+     "asset": "glib-networking_2.80.0-1build1.dsc",
+     "role": "source",
+     "sha256": "88f7a1598d255361069ce1ac02fdc2cacd539f63440325cecaa98850d2d7011a",
+     "size": 2605,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "glib-networking_2.80.0.orig.tar.xz",
+     "asset": "glib-networking_2.80.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "d8f4f1aab213179ae3351617b59dab5de6bcc9e785021eee178998ebd4bb3acf",
+     "size": 287044,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gpm_1.20.7-11.debian.tar.xz",
+     "asset": "gpm_1.20.7-11.debian.tar.xz",
+     "role": "source",
+     "sha256": "3624196c3c84a01bae2a245c81f7c28c37ca4693430637dc17ace329e826a807",
+     "size": 85096,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gpm_1.20.7-11.dsc",
+     "asset": "gpm_1.20.7-11.dsc",
+     "role": "source",
+     "sha256": "bf525d4e3aacaa375b29f2a1888c7d23c912e9133f6b0b016ea1a98cedb0ae71",
+     "size": 1995,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gpm_1.20.7.orig.tar.gz",
+     "asset": "gpm_1.20.7.orig.tar.gz",
+     "role": "source",
+     "sha256": "c7e4661c24e05ae13547176b649bac8e3a0db2575f7dd57559f9e0b509f90f49",
+     "size": 855027,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "graphite2_1.3.14-2ubuntu0.24.04.1.debian.tar.xz",
+     "asset": "graphite2_1.3.14-2ubuntu0.24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "1a860887ab20f97acd841511d2318649cee3a31ad990a150f2999c36afa72693",
+     "size": 15004,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "graphite2_1.3.14-2ubuntu0.24.04.1.dsc",
+     "asset": "graphite2_1.3.14-2ubuntu0.24.04.1.dsc",
+     "role": "source",
+     "sha256": "c34a4358cdadcf881fe9794e13c27650f1c5de7bcd3aaf9a40a908047c4d44b4",
+     "size": 2682,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "graphite2_1.3.14.orig.tar.gz",
+     "asset": "graphite2_1.3.14.orig.tar.gz",
+     "role": "source",
+     "sha256": "7a3b342c5681921ce2e0c2496509d30b5b078399d5a7bd2358f95166d57d91df",
+     "size": 6629829,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gsettings-desktop-schemas_46.1-0ubuntu1.debian.tar.xz",
+     "asset": "gsettings-desktop-schemas_46.1-0ubuntu1.debian.tar.xz",
+     "role": "source",
+     "sha256": "07d90109bcd034f146770f40fabcd762050199fb58a47e2ee91fe83ff84eb6b4",
+     "size": 10608,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gsettings-desktop-schemas_46.1-0ubuntu1.dsc",
+     "asset": "gsettings-desktop-schemas_46.1-0ubuntu1.dsc",
+     "role": "source",
+     "sha256": "30271bfc798d9de7567a1c89ac8a982b957580f3c17485ddffa591d8f0d299e5",
+     "size": 2833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gsettings-desktop-schemas_46.1.orig.tar.xz",
+     "asset": "gsettings-desktop-schemas_46.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "9b88101437a6958ebe6bbd812e49bbf1d09cc667011e415559d847e870468a61",
+     "size": 779204,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.debian.tar.xz",
+     "asset": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.debian.tar.xz",
+     "role": "source",
+     "sha256": "4f1e71bbadf403857186a8e5848284e4e376fc6508058d9de14de2ec2d403614",
+     "size": 74628,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.dsc",
+     "asset": "gst-plugins-base1.0_1.24.2-1ubuntu0.9.dsc",
+     "role": "source",
+     "sha256": "9e92d5d478ceef9e706bcde6949e00e4ed707b24833dbf7682d8c779c7dfac50",
+     "size": 4142,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2.orig.tar.xz",
+     "asset": "gst-plugins-base1.0_1.24.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "282f1cc8065c9b62eb6a0a20fb9e8328f8e5296df2458b7236daa729c41ae769",
+     "size": 2421032,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-base1.0_1.24.2.orig.tar.xz.asc",
+     "asset": "gst-plugins-base1.0_1.24.2.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "b8e22b9ecab549c22cee596f88f29da9112d56665fe42b12490fa33b2e4aa8d0",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-good1.0_1.24.2-1ubuntu1.11.debian.tar.xz",
+     "asset": "gst-plugins-good1.0_1.24.2-1ubuntu1.11.debian.tar.xz",
+     "role": "source",
+     "sha256": "c3d6e8e11eb53c979746dce3107e33793f67f4f8956b0c60b87fe950c02dbc7d",
+     "size": 155252,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-good1.0_1.24.2-1ubuntu1.11.dsc",
+     "asset": "gst-plugins-good1.0_1.24.2-1ubuntu1.11.dsc",
+     "role": "source",
+     "sha256": "aaf813f1b2c0d573432f9d9df018058b8baeadaae2417d406ccd776ee0c6a780",
+     "size": 5204,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-good1.0_1.24.2.orig.tar.xz",
+     "asset": "gst-plugins-good1.0_1.24.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "6e347c72d4b8b2886d890ffe9f6767a9edb02f201588e8c3a572dcd08d9852bd",
+     "size": 2907768,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gst-plugins-good1.0_1.24.2.orig.tar.xz.asc",
+     "asset": "gst-plugins-good1.0_1.24.2.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "463db731a3ebcf50c161911de7b8a4558f0baf5fa2c66882687d5dc60a1c7687",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2-1ubuntu0.3.debian.tar.xz",
+     "asset": "gstreamer1.0_1.24.2-1ubuntu0.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "eed145c1d35eef416f164467116554687c641c7583a4501a9f8581dae5358f30",
+     "size": 55636,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2-1ubuntu0.3.dsc",
+     "asset": "gstreamer1.0_1.24.2-1ubuntu0.3.dsc",
+     "role": "source",
+     "sha256": "2bc623415478f8e3bb1728e02f40692707829d03f85214f947ed85c4ad809e97",
+     "size": 3190,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2.orig.tar.xz",
+     "asset": "gstreamer1.0_1.24.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "9cafdd23bd180f1681c56cd3a6879a8497ccf24da6f422a6b6f356fa074a8481",
+     "size": 1850672,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gstreamer1.0_1.24.2.orig.tar.xz.asc",
+     "asset": "gstreamer1.0_1.24.2.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "360f2173830a1624f6eb09fae72d5487f2cbd99b2cf83174890607e1eda96ec4",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz",
+     "asset": "gtk_3.0_3.24.41-4ubuntu1.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "1a82c70d722296f15af0a00a737a0c552580c6bf3f527f9ef7e66f192fe1831c",
+     "size": 3666360,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gtk_3.0_3.24.41-4ubuntu1.3.dsc",
+     "asset": "gtk_3.0_3.24.41-4ubuntu1.3.dsc",
+     "role": "source",
+     "sha256": "b7ea9dda7ffd3f01f97d7ee673f130a82db5b346ade2d003e609e27886b35269",
+     "size": 4996,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "gtk_3.0_3.24.41.orig.tar.xz",
+     "asset": "gtk_3.0_3.24.41.orig.tar.xz",
+     "role": "source",
+     "sha256": "47da61487af3087a94bc49296fd025ca0bc02f96ef06c556e7c8988bd651b6fa",
+     "size": 13188312,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "harfbuzz_8.3.0-2ubuntu0.1.debian.tar.xz",
+     "asset": "harfbuzz_8.3.0-2ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "a536451f5a7b00fe2198e57c88ba8dcc29ce7b861df30427704cc6b49ca119c6",
+     "size": 20600,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "harfbuzz_8.3.0-2ubuntu0.1.dsc",
+     "asset": "harfbuzz_8.3.0-2ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "0a9f4271ee33017a2d08bdcdf2728c8f043c210c1c4a4ed36561b1da88ce2a89",
+     "size": 3048,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "harfbuzz_8.3.0.orig.tar.xz",
+     "asset": "harfbuzz_8.3.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "109501eaeb8bde3eadb25fab4164e993fbace29c3d775bcaa1c1e58e2f15f847",
+     "size": 19002808,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hicolor-icon-theme_0.17-2.debian.tar.xz",
+     "asset": "hicolor-icon-theme_0.17-2.debian.tar.xz",
+     "role": "source",
+     "sha256": "97eec9852a2923b95bd13fc59c30fb1b9063ffd1f8a04748544d4975a84e98f2",
+     "size": 3536,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hicolor-icon-theme_0.17-2.dsc",
+     "asset": "hicolor-icon-theme_0.17-2.dsc",
+     "role": "source",
+     "sha256": "9df02b466f82cd6fa13930bc197d001ed8ddac1abc7f8dde3db45ed1708336bd",
+     "size": 2053,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hicolor-icon-theme_0.17.orig.tar.xz",
+     "asset": "hicolor-icon-theme_0.17.orig.tar.xz",
+     "role": "source",
+     "sha256": "317484352271d18cbbcfac3868eab798d67fff1b8402e740baa6ff41d588a9d8",
+     "size": 53016,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "humanity-icon-theme_0.6.16.dsc",
+     "asset": "humanity-icon-theme_0.6.16.dsc",
+     "role": "source",
+     "sha256": "650abcddcc018be0d270ca7637b52bf68c5d5d4668c9fe3fd8171e0bdfa66e1b",
+     "size": 1016,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "humanity-icon-theme_0.6.16.tar.xz",
+     "asset": "humanity-icon-theme_0.6.16.tar.xz",
+     "role": "source",
+     "sha256": "0321e5e33332144dbfe42ba2dd8fd2075c8452ec9a7c37726c53eb69fa382a2d",
+     "size": 1757060,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hunspell_1.7.2_really1.7.2-10build3.debian.tar.xz",
+     "asset": "hunspell_1.7.2_really1.7.2-10build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "db39347fb0306c148c56ab35950b8a8597b136bd31866825942571bebae59ca0",
+     "size": 25136,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hunspell_1.7.2_really1.7.2-10build3.dsc",
+     "asset": "hunspell_1.7.2_really1.7.2-10build3.dsc",
+     "role": "source",
+     "sha256": "4316f9e911e2ba5f4b3ab145a72301fd8b720ebc09f951aebd394ea0f7710ee3",
+     "size": 2540,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hunspell_1.7.2_really1.7.2.orig.tar.gz",
+     "asset": "hunspell_1.7.2_really1.7.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "11ddfa39afe28c28539fe65fc4f1592d410c1e9b6dd7d8a91ca25d85e9ec65b8",
+     "size": 1536202,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hyphen_2.8.8-7build3.debian.tar.xz",
+     "asset": "hyphen_2.8.8-7build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "e63e00149f4932d5e7d15642cfc275b924540ce2fad83921ad742771f1db7c00",
+     "size": 12800,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hyphen_2.8.8-7build3.dsc",
+     "asset": "hyphen_2.8.8-7build3.dsc",
+     "role": "source",
+     "sha256": "9468a606ff7d191beed4459a3b99e73b05667f8d3181ae1bf22857b7e6cb9d76",
+     "size": 2218,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "hyphen_2.8.8.orig.tar.gz",
+     "asset": "hyphen_2.8.8.orig.tar.gz",
+     "role": "source",
+     "sha256": "304636d4eccd81a14b6914d07b84c79ebb815288c76fe027b9ebff6ff24d5705",
+     "size": 638369,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "iso-codes_4.16.0-1.debian.tar.xz",
+     "asset": "iso-codes_4.16.0-1.debian.tar.xz",
+     "role": "source",
+     "sha256": "6b034941457fbe935f040cb37bc962541df1e89d8e95dc1613ce1f2d4e39b4aa",
+     "size": 24472,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "iso-codes_4.16.0-1.dsc",
+     "asset": "iso-codes_4.16.0-1.dsc",
+     "role": "source",
+     "sha256": "72857e616f3bd81c9a3bd2a8d3a3f66396b084f50e409ce738d71b25cd4eba14",
+     "size": 1957,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "iso-codes_4.16.0.orig.tar.xz",
+     "asset": "iso-codes_4.16.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "d37ff1b2b76e63926e8043b42e0ff806bb4e41e2a57d93c9d4ec99c06b409530",
+     "size": 3892348,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "jansson_2.14-2build2.debian.tar.xz",
+     "asset": "jansson_2.14-2build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "93fb8b5f8c4a8b098622d6865f36f0711a9ee42e104f34457c8503f218078e68",
+     "size": 5580,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "jansson_2.14-2build2.dsc",
+     "asset": "jansson_2.14-2build2.dsc",
+     "role": "source",
+     "sha256": "79f56ca657a0d680549bf9b0c4fdcf2fe824221bee7462c0ecad56baaeca0a21",
+     "size": 2120,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "jansson_2.14.orig.tar.gz",
+     "asset": "jansson_2.14.orig.tar.gz",
+     "role": "source",
+     "sha256": "c739578bf6b764aa0752db9a2fdadcfe921c78f1228c7ec0bb47fa804c55d17b",
+     "size": 141500,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lame_3.100-6build1.debian.tar.xz",
+     "asset": "lame_3.100-6build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "49e2130db68031586cd42a1af23b0b0d722d0aeeebfce07f8b8e2adabf7cdc68",
+     "size": 13440,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lame_3.100-6build1.dsc",
+     "asset": "lame_3.100-6build1.dsc",
+     "role": "source",
+     "sha256": "5e3b3dad91b659e2b8cd7962f1978a5bd1fc3381d1dcb00823ca85292fcd8402",
+     "size": 2275,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lame_3.100.orig.tar.gz",
+     "asset": "lame_3.100.orig.tar.gz",
+     "role": "source",
+     "sha256": "ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e",
+     "size": 1524133,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lcms2_2.14-2ubuntu0.1.debian.tar.xz",
+     "asset": "lcms2_2.14-2ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "3687da63f57e4133918208fe841e72e3a526de91bdd50e55b2f2d564b085abad",
+     "size": 12760,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lcms2_2.14-2ubuntu0.1.dsc",
+     "asset": "lcms2_2.14-2ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "26e71fc172df784f47b04ce18e4783982d83e859ade9c60c08bed9e7c539347a",
+     "size": 2059,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lcms2_2.14.orig.tar.gz",
+     "asset": "lcms2_2.14.orig.tar.gz",
+     "role": "source",
+     "sha256": "28474ea6f6591c4d4cee972123587001a4e6e353412a41b3e9e82219818d5740",
+     "size": 7406694,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libasyncns_0.8-6build4.debian.tar.xz",
+     "asset": "libasyncns_0.8-6build4.debian.tar.xz",
+     "role": "source",
+     "sha256": "872436761f5afcbc6118df3f52a3e28af5218490276ad253e51505fcc7ba635a",
+     "size": 4852,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libasyncns_0.8-6build4.dsc",
+     "asset": "libasyncns_0.8-6build4.dsc",
+     "role": "source",
+     "sha256": "1509aa38b5f49b34acd62c1c87dd8b848f113de235f60b1df712550e8de56aaa",
+     "size": 2067,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libasyncns_0.8.orig.tar.gz",
+     "asset": "libasyncns_0.8.orig.tar.gz",
+     "role": "source",
+     "sha256": "4f1a66e746cbe54ff3c2fbada5843df4fbbbe7481d80be003e8d11161935ab74",
+     "size": 341591,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libavc1394_0.5.4-5build3.debian.tar.xz",
+     "asset": "libavc1394_0.5.4-5build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "9d0c1bb6610ce88bfd9327dd02aeb0379b166ea6ea74ccedf4a976c90911b6be",
+     "size": 6828,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libavc1394_0.5.4-5build3.dsc",
+     "asset": "libavc1394_0.5.4-5build3.dsc",
+     "role": "source",
+     "sha256": "b84c8d683ba2fc7212cbaf4bcc3f41aa0ae73471bf253aaf65dc7b4b18076595",
+     "size": 2254,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libavc1394_0.5.4.orig.tar.gz",
+     "asset": "libavc1394_0.5.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "7cb1ff09506ae911ca9860bef4af08c2403f3e131f6c913a2cbd6ddca4215b53",
+     "size": 341679,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93-1build3.debian.tar.xz",
+     "asset": "libayatana-appindicator_0.5.93-1build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "90b6052050df827a82dfd7c875d933a828d67cf8c8712a924f415bf7b84e958a",
+     "size": 17880,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93-1build3.dsc",
+     "asset": "libayatana-appindicator_0.5.93-1build3.dsc",
+     "role": "source",
+     "sha256": "580c7a756453b08bc24791411e9198a546862c961dc2767647df10063dc44ccb",
+     "size": 3145,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93.orig.tar.gz",
+     "asset": "libayatana-appindicator_0.5.93.orig.tar.gz",
+     "role": "source",
+     "sha256": "1bce1c7ca71e26aa1a39b20a1bcbe3d7cc230ec048e579316885967d809cbacc",
+     "size": 123649,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-appindicator_0.5.93.orig.tar.gz.asc",
+     "asset": "libayatana-appindicator_0.5.93.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "080ba6153fdcd8c7cce224659befb76fd7137dfc848c9f9988b73ca6e55cf838",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-indicator_0.9.4-1build1.debian.tar.xz",
+     "asset": "libayatana-indicator_0.9.4-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "10a6b701171cb596fd4505ad33aa0a595f61ba928b5bbeaa6483fedf08746f41",
+     "size": 14388,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-indicator_0.9.4-1build1.dsc",
+     "asset": "libayatana-indicator_0.9.4-1build1.dsc",
+     "role": "source",
+     "sha256": "7d5b2caa90fb07f25d111926d3f00d91b2a802e6de59afb1267500f720be2ad5",
+     "size": 2894,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-indicator_0.9.4.orig.tar.gz",
+     "asset": "libayatana-indicator_0.9.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "7f7ce3189357b02f54408e8224685cb10219ea4f557e840f67f83e0509acef3c",
+     "size": 127917,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libayatana-indicator_0.9.4.orig.tar.gz.asc",
+     "asset": "libayatana-indicator_0.9.4.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "868e49697dc4a70d2404196839a1c213ba893a19a65225af5b7a4661ba9d73b3",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libcaca_0.99.beta20-4ubuntu0.3.debian.tar.xz",
+     "asset": "libcaca_0.99.beta20-4ubuntu0.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "52efeb5f5bb295ebbeb6677e09455de18eb024668f7192ea5c14a04ff27d2ce9",
+     "size": 12736,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libcaca_0.99.beta20-4ubuntu0.3.dsc",
+     "asset": "libcaca_0.99.beta20-4ubuntu0.3.dsc",
+     "role": "source",
+     "sha256": "c59ad00c9eb1b59293babcf278cfa64d5f7af1db4529532d2a9268ca36d4df8d",
+     "size": 2215,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libcaca_0.99.beta20.orig.tar.gz",
+     "asset": "libcaca_0.99.beta20.orig.tar.gz",
+     "role": "source",
+     "sha256": "3edb8763a8f888ed4d4b85b3a056e81c840d5d27f79bdebc0b991688b23084f2",
+     "size": 729604,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdatrie_0.2.13-3build1.debian.tar.xz",
+     "asset": "libdatrie_0.2.13-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "7e321906339b790e881700643bba7e4fa66accf61788d466a94eaba25e30637b",
+     "size": 9776,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdatrie_0.2.13-3build1.dsc",
+     "asset": "libdatrie_0.2.13-3build1.dsc",
+     "role": "source",
+     "sha256": "9d4bef261b1f1a5abd62c99ecdee5cd8b5dc09987b13d1ba1b66a73f1b1f0c6f",
+     "size": 2368,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdatrie_0.2.13.orig.tar.xz",
+     "asset": "libdatrie_0.2.13.orig.tar.xz",
+     "role": "source",
+     "sha256": "12231bb2be2581a7f0fb9904092d24b0ed2a271a16835071ed97bed65267f4be",
+     "size": 314072,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.debian.tar.xz",
+     "asset": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.debian.tar.xz",
+     "role": "source",
+     "sha256": "2d00f79281340516f326468efee0e75651f0926834ce2671195f7a6b5945b314",
+     "size": 23096,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.dsc",
+     "asset": "libdbusmenu_18.10.20180917_bzr492_repack1-3.1ubuntu5.dsc",
+     "role": "source",
+     "sha256": "07189e030f82926a8d031bf64edeeab696196f9e4172ce0272eddd1912e46061",
+     "size": 3441,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdbusmenu_18.10.20180917_bzr492_repack1.orig.tar.xz",
+     "asset": "libdbusmenu_18.10.20180917_bzr492_repack1.orig.tar.xz",
+     "role": "source",
+     "sha256": "41298b926573419f21864205317461750b833c596af6ab0bd206e13336f8cee3",
+     "size": 209408,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdv_1.0.0-17.1build1.debian.tar.xz",
+     "asset": "libdv_1.0.0-17.1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "a1c9933b88751dcd8d99abe3d466274b8e1bed290198dcf2b74a5dd0b1c9c2da",
+     "size": 14800,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdv_1.0.0-17.1build1.dsc",
+     "asset": "libdv_1.0.0-17.1build1.dsc",
+     "role": "source",
+     "sha256": "2e318400876bcdd2b63dd1327b937020f172df1bdcc923a2d17c31e46de926c8",
+     "size": 2193,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libdv_1.0.0.orig.tar.gz",
+     "asset": "libdv_1.0.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "a305734033a9c25541a59e8dd1c254409953269ea7c710c39e540bd8853389ba",
+     "size": 574565,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libepoxy_1.5.10-1build1.debian.tar.xz",
+     "asset": "libepoxy_1.5.10-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "c02353ecfdbf86caeff5269d44200f46207ebb8248656f8c26ff6cbce4fcebd4",
+     "size": 17596,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libepoxy_1.5.10-1build1.dsc",
+     "asset": "libepoxy_1.5.10-1build1.dsc",
+     "role": "source",
+     "sha256": "5569ae7a39c089ecc46296c57a2886b7e1b7219be0687fbc9ef9ae7997f21dae",
+     "size": 2227,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libepoxy_1.5.10.orig.tar.gz",
+     "asset": "libepoxy_1.5.10.orig.tar.gz",
+     "role": "source",
+     "sha256": "a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15",
+     "size": 332078,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libgudev_238-5ubuntu1.debian.tar.xz",
+     "asset": "libgudev_238-5ubuntu1.debian.tar.xz",
+     "role": "source",
+     "sha256": "121d2ef3de67bdd8f662634214a41be922d553b54fc4f2efc36e5df97f61adc3",
+     "size": 4964,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libgudev_238-5ubuntu1.dsc",
+     "asset": "libgudev_238-5ubuntu1.dsc",
+     "role": "source",
+     "sha256": "c2d915143623f1674413c119da0068f55087c407a958b154d144cc92f6f35a1b",
+     "size": 2475,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libgudev_238.orig.tar.xz",
+     "asset": "libgudev_238.orig.tar.xz",
+     "role": "source",
+     "sha256": "61266ab1afc9d73dbc60a8b2af73e99d2fdff47d99544d085760e4fa667b5dd1",
+     "size": 30548,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libiec61883_1.2.0-6build1.debian.tar.xz",
+     "asset": "libiec61883_1.2.0-6build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "5e618f1b3798aef4aa2842f40caf1f83b1ee88b365bab8ec03e0f29f9983df85",
+     "size": 7872,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libiec61883_1.2.0-6build1.dsc",
+     "asset": "libiec61883_1.2.0-6build1.dsc",
+     "role": "source",
+     "sha256": "814e82a16e1cfee9cd637fbed5272ebfaf0610f1667c5302989cf9cd900bfdcc",
+     "size": 2108,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libiec61883_1.2.0.orig.tar.gz",
+     "asset": "libiec61883_1.2.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "7c7879c6b9add3148baea697dfbfdcefffbc8ac74e8e6bcf46125ec1d21b373a",
+     "size": 339064,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libjpeg-turbo_2.1.5-2ubuntu2.debian.tar.xz",
+     "asset": "libjpeg-turbo_2.1.5-2ubuntu2.debian.tar.xz",
+     "role": "source",
+     "sha256": "57be35d38b31a88aae42a1242126b22b75395e4d3225092f8cca74082605f6d4",
+     "size": 108492,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libjpeg-turbo_2.1.5-2ubuntu2.dsc",
+     "asset": "libjpeg-turbo_2.1.5-2ubuntu2.dsc",
+     "role": "source",
+     "sha256": "7d17c0964d491cad7237491f28f1ee42d8335a57f9b1c01a5cd141bea418d3a2",
+     "size": 2535,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libjpeg-turbo_2.1.5.orig.tar.gz",
+     "asset": "libjpeg-turbo_2.1.5.orig.tar.gz",
+     "role": "source",
+     "sha256": "254f3642b04e309fee775123133c6464181addc150499561020312ec61c1bf7c",
+     "size": 2264471,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libjpeg8-empty_8c-2ubuntu11.dsc",
+     "asset": "libjpeg8-empty_8c-2ubuntu11.dsc",
+     "role": "source",
+     "sha256": "cd45e2a8b73639ad471c799ff34f64bfca699d035c08137c5db27a8bc9c15969",
+     "size": 1579,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libjpeg8-empty_8c-2ubuntu11.tar.gz",
+     "asset": "libjpeg8-empty_8c-2ubuntu11.tar.gz",
+     "role": "source",
+     "sha256": "e7fcf4dc5e7a19dd95f533e4d4fe168634f17b462d437051415a8db9ff96df74",
+     "size": 1959,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libmanette_0.2.7-1build2.debian.tar.xz",
+     "asset": "libmanette_0.2.7-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "adf2b4ac67975e048b0c0bad9c1e34bda4dc2751a2294af02f48a0735e770c5b",
+     "size": 3996,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libmanette_0.2.7-1build2.dsc",
+     "asset": "libmanette_0.2.7-1build2.dsc",
+     "role": "source",
+     "sha256": "733a58ff96cb58bc95f93a003601d458e8b99a268b7ba38d6ca6e2714c8c1765",
+     "size": 2528,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libmanette_0.2.7.orig.tar.xz",
+     "asset": "libmanette_0.2.7.orig.tar.xz",
+     "role": "source",
+     "sha256": "cddd5c02a131072c19c6cde6f2cb2cd57eae7dacb50d14c337efd980baa51a51",
+     "size": 43928,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libogg_1.3.5-3build1.debian.tar.xz",
+     "asset": "libogg_1.3.5-3build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "e8c8e0b7840794288808c613002d340776a9cd2f75b3bd3c6349a43f73cb577c",
+     "size": 18152,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libogg_1.3.5-3build1.dsc",
+     "asset": "libogg_1.3.5-3build1.dsc",
+     "role": "source",
+     "sha256": "60e700e863a1214221bf083edc5f2562e26f1e0c933da374a2f6e7cfaad96562",
+     "size": 2194,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libogg_1.3.5.orig.tar.xz",
+     "asset": "libogg_1.3.5.orig.tar.xz",
+     "role": "source",
+     "sha256": "c4d91be36fc8e54deae7575241e03f4211eb102afb3fc0775fbbc1b740016705",
+     "size": 429076,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libproxy_0.5.4-4build1.debian.tar.xz",
+     "asset": "libproxy_0.5.4-4build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "d64cf4ebb48bd4aa333527bcfe196d8a95f741415ba928ea9b59d63f27a33790",
+     "size": 15932,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libproxy_0.5.4-4build1.dsc",
+     "asset": "libproxy_0.5.4-4build1.dsc",
+     "role": "source",
+     "sha256": "1e068af6351dd9fd7e7d2e7ba743cdfc33aaac32fb13f2ee0244246c5be8297f",
+     "size": 3051,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libproxy_0.5.4.orig.tar.gz",
+     "asset": "libproxy_0.5.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "a6e2220349b2025de9b6d9d7f8bb347bf0c728f02a921761ad5f9f66c7436de9",
+     "size": 60605,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libpsl_0.21.2-1.1build1.debian.tar.xz",
+     "asset": "libpsl_0.21.2-1.1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "70e66bec75c564eee5ce7b1b422a51753601bd64d9738b68551127093321eabc",
+     "size": 12244,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libpsl_0.21.2-1.1build1.dsc",
+     "asset": "libpsl_0.21.2-1.1build1.dsc",
+     "role": "source",
+     "sha256": "bc742d8be05151fc4e5a5e20f48a03a276dd3094286861f19da1346a0dd761b4",
+     "size": 2425,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libpsl_0.21.2.orig.tar.xz",
+     "asset": "libpsl_0.21.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "11e34380f2c81d6e72c710464aae3b680df4ddcc1007826c630fb03c7ca6aa54",
+     "size": 1870352,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libraw1394_2.1.2-2build3.debian.tar.xz",
+     "asset": "libraw1394_2.1.2-2build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "82bbeaab844fdcac1fcc5c7ec727ab2bbdb47cdecf151844cc0e319e86ad02b3",
+     "size": 6972,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libraw1394_2.1.2-2build3.dsc",
+     "asset": "libraw1394_2.1.2-2build3.dsc",
+     "role": "source",
+     "sha256": "398e0cea8818cc077936a243fb102fce40935354db75525773b45c08e6850bf6",
+     "size": 2126,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libraw1394_2.1.2.orig.tar.gz",
+     "asset": "libraw1394_2.1.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "ddc4e32721cdfe680d964aaede68ac606a20cd17dd2ba70e2d7e0692086ab57c",
+     "size": 458134,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsecret_0.21.4-1build3.debian.tar.xz",
+     "asset": "libsecret_0.21.4-1build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "0744496f6cd4849c6ed67ff2369dc09024d431382e09c4a0c24134ef464c6a94",
+     "size": 11460,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsecret_0.21.4-1build3.dsc",
+     "asset": "libsecret_0.21.4-1build3.dsc",
+     "role": "source",
+     "sha256": "0b85100e69af5e446d7373ea489ab78b15d8679a6f0d0ec9dbb93bfc68dc5bf9",
+     "size": 2922,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsecret_0.21.4.orig.tar.xz",
+     "asset": "libsecret_0.21.4.orig.tar.xz",
+     "role": "source",
+     "sha256": "163d08d783be6d4ab9a979ceb5a4fecbc1d9660d3c34168c581301cd53912b20",
+     "size": 206636,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libshout_2.4.6-1build2.debian.tar.xz",
+     "asset": "libshout_2.4.6-1build2.debian.tar.xz",
+     "role": "source",
+     "sha256": "ef27f818f08b35985fd45d9c4bbe3927c1bcf5d0d20ad1681357d0ee9e93b3fc",
+     "size": 12472,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libshout_2.4.6-1build2.dsc",
+     "asset": "libshout_2.4.6-1build2.dsc",
+     "role": "source",
+     "sha256": "4a8d398c3d5901db18f9ad357fd4ea02b97f536875c512c9815c729a3f2a6552",
+     "size": 2423,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libshout_2.4.6.orig.tar.gz",
+     "asset": "libshout_2.4.6.orig.tar.gz",
+     "role": "source",
+     "sha256": "39cbd4f0efdfddc9755d88217e47f8f2d7108fa767f9d58a2ba26a16d8f7c910",
+     "size": 571153,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsndfile_1.2.2-1ubuntu5.24.04.3.debian.tar.xz",
+     "asset": "libsndfile_1.2.2-1ubuntu5.24.04.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "e6d6f4c36f771180ddb55df7020d5c0e3ab6c6a8543db0dbf555b475cc3ede32",
+     "size": 35068,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsndfile_1.2.2-1ubuntu5.24.04.3.dsc",
+     "asset": "libsndfile_1.2.2-1ubuntu5.24.04.3.dsc",
+     "role": "source",
+     "sha256": "5ee6b825a783c456a2da6277ba2c450b8bf447ec5cc91dca103417b59b93f1f0",
+     "size": 2370,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsndfile_1.2.2.orig.tar.gz",
+     "asset": "libsndfile_1.2.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "ffe12ef8add3eaca876f04087734e6e8e029350082f3251f565fa9da55b52121",
+     "size": 684875,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsoup3_3.4.4-5ubuntu0.11.debian.tar.xz",
+     "asset": "libsoup3_3.4.4-5ubuntu0.11.debian.tar.xz",
+     "role": "source",
+     "sha256": "9e3dd71eb12e34e19cc72a59b3c466c29a8da3f987278ee6d9de9af002b0f664",
+     "size": 81012,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsoup3_3.4.4-5ubuntu0.11.dsc",
+     "asset": "libsoup3_3.4.4-5ubuntu0.11.dsc",
+     "role": "source",
+     "sha256": "cf8bcfb01c0c8cc8fc69080886a480ec0334b7b52e9c295b51d5c1e198dd5468",
+     "size": 3227,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libsoup3_3.4.4.orig.tar.xz",
+     "asset": "libsoup3_3.4.4.orig.tar.xz",
+     "role": "source",
+     "sha256": "291c67725f36ed90ea43efff25064b69c5a2d1981488477c05c481a3b4b0c5aa",
+     "size": 1536268,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libssh_0.10.6-2ubuntu0.6.debian.tar.xz",
+     "asset": "libssh_0.10.6-2ubuntu0.6.debian.tar.xz",
+     "role": "source",
+     "sha256": "3c49b3903c976dffc4ebe45cf83ccc8670a07bae0048b66940e84a4c93221757",
+     "size": 64572,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libssh_0.10.6-2ubuntu0.6.dsc",
+     "asset": "libssh_0.10.6-2ubuntu0.6.dsc",
+     "role": "source",
+     "sha256": "d638be00075385abca6ff0a4b723c60f2f37086ee78a9101686de9592013a97d",
+     "size": 2894,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libssh_0.10.6.orig.tar.xz",
+     "asset": "libssh_0.10.6.orig.tar.xz",
+     "role": "source",
+     "sha256": "1861d498f5b6f1741b6abc73e608478491edcf9c9d4b6630eef6e74596de9dc1",
+     "size": 561036,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libssh_0.10.6.orig.tar.xz.asc",
+     "asset": "libssh_0.10.6.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "140420406d7796548b0beaf736e73864c32291787cf2bd3983fdbc41741494ae",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libtext-iconv-perl_1.7-8build3.debian.tar.xz",
+     "asset": "libtext-iconv-perl_1.7-8build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "e4228194e220c5b69e812ad25a70e585e0d550e97a74dfb63a8cb791ebf54089",
+     "size": 3720,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libtext-iconv-perl_1.7-8build3.dsc",
+     "asset": "libtext-iconv-perl_1.7-8build3.dsc",
+     "role": "source",
+     "sha256": "fe990c976032cc937d884c1dcfd81e2b3e1a8a96913d4553371fb4f37406cb14",
+     "size": 2235,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libtext-iconv-perl_1.7.orig.tar.bz2",
+     "asset": "libtext-iconv-perl_1.7.orig.tar.bz2",
+     "role": "source",
+     "sha256": "815c5169b7afc40bc6f681b4c615ff8fb0e073d87422280c8c759a4666567490",
+     "size": 9977,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libthai_0.1.29-2build1.debian.tar.xz",
+     "asset": "libthai_0.1.29-2build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "3538d2a717c5f9e329a2a9c3f62ae3b82d277b047d042df105a98d9417894357",
+     "size": 12744,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libthai_0.1.29-2build1.dsc",
+     "asset": "libthai_0.1.29-2build1.dsc",
+     "role": "source",
+     "sha256": "a20705f03af7fca8f1bbed128e09020ed958f1bd092859e9133c6c600401a5e5",
+     "size": 2451,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libthai_0.1.29.orig.tar.xz",
+     "asset": "libthai_0.1.29.orig.tar.xz",
+     "role": "source",
+     "sha256": "fc80cc7dcb50e11302b417cebd24f2d30a8b987292e77e003267b9100d0f4bcd",
+     "size": 417728,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libtheora_1.1.1_dfsg.1-16.1build3.debian.tar.xz",
+     "asset": "libtheora_1.1.1_dfsg.1-16.1build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "c4459c15a30ddcb7d1fce17e2e3036662e7ee2f326df1cf3e6197bb9b47328b0",
+     "size": 11508,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libtheora_1.1.1_dfsg.1-16.1build3.dsc",
+     "asset": "libtheora_1.1.1_dfsg.1-16.1build3.dsc",
+     "role": "source",
+     "sha256": "b996054e05fadbad618e233bd94755b9bec10b3408f534201d7d1ca7a0becd9a",
+     "size": 2680,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libtheora_1.1.1_dfsg.1.orig.tar.gz",
+     "asset": "libtheora_1.1.1_dfsg.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "c59b0f07a7314dfe2ade15c41bc9f637f8a450fc6b340af61b81760629f28f90",
+     "size": 2100495,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libunwind_1.6.2-3build1.1.debian.tar.xz",
+     "asset": "libunwind_1.6.2-3build1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "1f267fd37c1a1eff97a002a0f96ce2e76bd8fa6f01c033da0d81ab715ed8f266",
+     "size": 16904,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libunwind_1.6.2-3build1.1.dsc",
+     "asset": "libunwind_1.6.2-3build1.1.dsc",
+     "role": "source",
+     "sha256": "b598f97992f100e452d4766617a16275cb67674bb77731d649854729dc5b728a",
+     "size": 2919,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libunwind_1.6.2.orig.tar.gz",
+     "asset": "libunwind_1.6.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "4a6aec666991fb45d0889c44aede8ad6eb108071c3554fcdff671f9c94794976",
+     "size": 901392,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libunwind_1.6.2.orig.tar.gz.asc",
+     "asset": "libunwind_1.6.2.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "f064387f5505fff34735a72dcaf190d2ea8a87569ef50c539cfb154986bbd4d2",
+     "size": 659,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvisual_0.4.2-2build1.debian.tar.xz",
+     "asset": "libvisual_0.4.2-2build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "d27649c84f22a5a97c04ae863a0a0981b213bdc5c934f1765f649bff3f698079",
+     "size": 10484,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvisual_0.4.2-2build1.dsc",
+     "asset": "libvisual_0.4.2-2build1.dsc",
+     "role": "source",
+     "sha256": "ab22f7ecb76b3b88292f1c452632a6b15288ecf02a15173916fadbdb7fa0b8a3",
+     "size": 2210,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvisual_0.4.2.orig.tar.gz",
+     "asset": "libvisual_0.4.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "63085fd9835c42c9399ea6bb13a7ebd4b1547ace75c4595ce8e9759512bd998a",
+     "size": 701584,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvorbis_1.3.7-1build3.debian.tar.xz",
+     "asset": "libvorbis_1.3.7-1build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "9e5d88326b8de10ffd3feed8798e0c54b5ce1ed1bdc78ddee4d822955da454c4",
+     "size": 11800,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvorbis_1.3.7-1build3.dsc",
+     "asset": "libvorbis_1.3.7-1build3.dsc",
+     "role": "source",
+     "sha256": "45953afb7453e430d8573ad474a9f4ba90cbf76c99a1d4a80acdd46e952bebe9",
+     "size": 2494,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvorbis_1.3.7.orig.tar.gz",
+     "asset": "libvorbis_1.3.7.orig.tar.gz",
+     "role": "source",
+     "sha256": "0e982409a9c3fc82ee06e08205b1355e5c6aa4c36bca58146ef399621b0ce5ab",
+     "size": 1658963,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvpx_1.14.0-1ubuntu2.3.debian.tar.xz",
+     "asset": "libvpx_1.14.0-1ubuntu2.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "9605b124232fe21980e2f1a4e7d86b2cedd0f72ac7961a02171eb90a7d762c34",
+     "size": 18964,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvpx_1.14.0-1ubuntu2.3.dsc",
+     "asset": "libvpx_1.14.0-1ubuntu2.3.dsc",
+     "role": "source",
+     "sha256": "284e824d29a73ce6a19b3533ecbde9576bf9325add0b21f2764cb1b29f5aa167",
+     "size": 2374,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libvpx_1.14.0.orig.tar.xz",
+     "asset": "libvpx_1.14.0.orig.tar.xz",
+     "role": "source",
+     "sha256": "11150687870e4c94479abafe5d1ed38790e68dc7bbe08880fd5fb55138e4c6f3",
+     "size": 4374856,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libwebp_1.3.2-0.4build3.debian.tar.xz",
+     "asset": "libwebp_1.3.2-0.4build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "c19fe0781db6c9745e4e793a154f056621428543af89426d4c37ad3a52cbc2d7",
+     "size": 15816,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libwebp_1.3.2-0.4build3.dsc",
+     "asset": "libwebp_1.3.2-0.4build3.dsc",
+     "role": "source",
+     "sha256": "704013e180ee9efe23427f200d8f773adb7769627fc4e9befbd8c550e2d8aad9",
+     "size": 2468,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libwebp_1.3.2.orig.tar.gz",
+     "asset": "libwebp_1.3.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "2a499607df669e40258e53d0ade8035ba4ec0175244869d1025d460562aa09b4",
+     "size": 4162949,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcb_1.15-1ubuntu2.diff.gz",
+     "asset": "libxcb_1.15-1ubuntu2.diff.gz",
+     "role": "source",
+     "sha256": "d45e55f604af83b47f621c97b49885f35b518909bb3b9f9c877cfd3daddfb5ee",
+     "size": 26975,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcb_1.15-1ubuntu2.dsc",
+     "asset": "libxcb_1.15-1ubuntu2.dsc",
+     "role": "source",
+     "sha256": "aa994469e76b17847c1153d43cd37884adebbce5008ad221ef0e1e8ad840f8de",
+     "size": 5372,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcb_1.15.orig.tar.gz",
+     "asset": "libxcb_1.15.orig.tar.gz",
+     "role": "source",
+     "sha256": "1cb65df8543a69ec0555ac696123ee386321dfac1964a3da39976c9a05ad724d",
+     "size": 650774,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcomposite_0.4.5-1build3.diff.gz",
+     "asset": "libxcomposite_0.4.5-1build3.diff.gz",
+     "role": "source",
+     "sha256": "a9310699c92296e861555384ab52911c36920cbd076eb704120fda5a2a0c2435",
+     "size": 7840,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcomposite_0.4.5-1build3.dsc",
+     "asset": "libxcomposite_0.4.5-1build3.dsc",
+     "role": "source",
+     "sha256": "ab25ebb6e0f160f5fc146822ac6af56bc8e9aa78a829f80fc9788e286f578f56",
+     "size": 2199,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcomposite_0.4.5.orig.tar.gz",
+     "asset": "libxcomposite_0.4.5.orig.tar.gz",
+     "role": "source",
+     "sha256": "581c7fc0f41a99af38b1c36b9be64bc13ef3f60091cd3f01105bbc7c01617d6c",
+     "size": 386513,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcursor_1.2.1-1build1.debian.tar.xz",
+     "asset": "libxcursor_1.2.1-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "bc511593cf395948184efc6dd861a2864c3cd4a2c55bb7bc11b018bf8f2422fb",
+     "size": 9188,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcursor_1.2.1-1build1.dsc",
+     "asset": "libxcursor_1.2.1-1build1.dsc",
+     "role": "source",
+     "sha256": "eddf2ff8bb61871ff00af5f31333b4e4ab9328ab5b220b269ed3348664cc8b2e",
+     "size": 2363,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxcursor_1.2.1.orig.tar.gz",
+     "asset": "libxcursor_1.2.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "77f96b9ad0a3c422cfa826afabaf1e02b9bfbfc8908c5fa1a45094faad074b98",
+     "size": 415378,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxi_1.8.1-1ubuntu0.2.diff.gz",
+     "asset": "libxi_1.8.1-1ubuntu0.2.diff.gz",
+     "role": "source",
+     "sha256": "bdccb10cbcbb9a313099e1433bd7adf256965166f52cfd87b5a2156d518ec282",
+     "size": 37850,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxi_1.8.1-1ubuntu0.2.dsc",
+     "asset": "libxi_1.8.1-1ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "0e9bbe6104c701a58df05568897e473068eab6a731511a0bf7a1314ba7dc8a0e",
+     "size": 2438,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxi_1.8.1.orig.tar.gz",
+     "asset": "libxi_1.8.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "3b5f47c223e4b63d7f7fe758886b8bf665b20a7edb6962c423892fd150e326ea",
+     "size": 610202,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxi_1.8.1.orig.tar.gz.asc",
+     "asset": "libxi_1.8.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "b5c9eeb7e50cd128d749aa74da9ad4114276b88cc9dd0c0463272d4d5e2ee92d",
+     "size": 195,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxinerama_1.1.4-3build1.diff.gz",
+     "asset": "libxinerama_1.1.4-3build1.diff.gz",
+     "role": "source",
+     "sha256": "c9a95ee62cef0075a491ae98718dfbc37b971d697910bcc097c89cf0c4170905",
+     "size": 8639,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxinerama_1.1.4-3build1.dsc",
+     "asset": "libxinerama_1.1.4-3build1.dsc",
+     "role": "source",
+     "sha256": "1b4280858eb9c44eb28fc17d785d4712c0255ae441de897fcd2d42eecb2f5049",
+     "size": 2220,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxinerama_1.1.4.orig.tar.gz",
+     "asset": "libxinerama_1.1.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "64de45e18cc76b8e703cb09b3c9d28bd16e3d05d5cd99f2d630de2d62c3acc18",
+     "size": 380740,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxrandr_1.5.2-2build1.diff.gz",
+     "asset": "libxrandr_1.5.2-2build1.diff.gz",
+     "role": "source",
+     "sha256": "65e365ff8a3205d5532e9867045238dc6abbcdc146e063bafc7f614e730c1b7b",
+     "size": 15940,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxrandr_1.5.2-2build1.dsc",
+     "asset": "libxrandr_1.5.2-2build1.dsc",
+     "role": "source",
+     "sha256": "733b5be4c178c017181334e36d6649455c78222b2a146bb732a03598f8da6ffc",
+     "size": 2207,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxrandr_1.5.2.orig.tar.gz",
+     "asset": "libxrandr_1.5.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "3f10813ab355e7a09f17e147d61b0ce090d898a5ea5b5519acd0ef68675dcf8e",
+     "size": 411714,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxrender_0.9.10-1.1ubuntu0.1.diff.gz",
+     "asset": "libxrender_0.9.10-1.1ubuntu0.1.diff.gz",
+     "role": "source",
+     "sha256": "4036033796481d85dcb6c66b4c1b1339727964fa4ed7a0ac0d33f901f9dd2ef7",
+     "size": 16029,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxrender_0.9.10-1.1ubuntu0.1.dsc",
+     "asset": "libxrender_0.9.10-1.1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "0a10104549d299d1245835d03a148b6e96e51a432e88877fe1b0d754a8808ff0",
+     "size": 2216,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxrender_0.9.10.orig.tar.gz",
+     "asset": "libxrender_0.9.10.orig.tar.gz",
+     "role": "source",
+     "sha256": "770527cce42500790433df84ec3521e8bf095dfe5079454a92236494ab296adf",
+     "size": 373717,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.debian.tar.xz",
+     "asset": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "f235c6088b4c5ec813caba9273b4a670935e4faa11768fa33f993455460ebf00",
+     "size": 24380,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.dsc",
+     "asset": "libxslt_1.1.39-0exp1ubuntu0.24.04.3.dsc",
+     "role": "source",
+     "sha256": "25e60a82ccec471407248c0725eb51e85464b6e87fa032bca685c55d42ab8722",
+     "size": 2352,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxslt_1.1.39.orig.tar.xz",
+     "asset": "libxslt_1.1.39.orig.tar.xz",
+     "role": "source",
+     "sha256": "2a20ad621148339b0759c4d4e96719362dee64c9a096dbba625ba053846349f0",
+     "size": 1578216,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxtst_1.2.3-1.1ubuntu0.1.diff.gz",
+     "asset": "libxtst_1.2.3-1.1ubuntu0.1.diff.gz",
+     "role": "source",
+     "sha256": "0234822be5b7c8e05d7b5ef471a2e72b950a32783402ad5a2beabb3ddc48cf9a",
+     "size": 10755,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxtst_1.2.3-1.1ubuntu0.1.dsc",
+     "asset": "libxtst_1.2.3-1.1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "a401a5dcb3fd0692121df91a97650dc2b60b5ef53bba758843e770e1e16ce822",
+     "size": 1761,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "libxtst_1.2.3.orig.tar.gz",
+     "asset": "libxtst_1.2.3.orig.tar.gz",
+     "role": "source",
+     "sha256": "a0c83acce02d4923018c744662cb28eb0dbbc33b4adc027726879ccf68fbc2c2",
+     "size": 400197,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lm-sensors_3.6.0-9build1.debian.tar.xz",
+     "asset": "lm-sensors_3.6.0-9build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "ffbc1ba5616a63dbcace91f3e5e5f14dea12869ef43492bc658eb1beb3e4ed4e",
+     "size": 32080,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lm-sensors_3.6.0-9build1.dsc",
+     "asset": "lm-sensors_3.6.0-9build1.dsc",
+     "role": "source",
+     "sha256": "816067facc835416c6cc2cd6695536bfa7eaa75c4acc54d0f72773d56ea34306",
+     "size": 2164,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lm-sensors_3.6.0.orig.tar.gz",
+     "asset": "lm-sensors_3.6.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "0591f9fa0339f0d15e75326d0365871c2d4e2ed8aa1ff759b3a55d3734b7d197",
+     "size": 273209,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lsb_11.6.dsc",
+     "asset": "lsb_11.6.dsc",
+     "role": "source",
+     "sha256": "f8458b93872593fea88a6d7838ffe3b90764012492f6e2566c959549c5528180",
+     "size": 1614,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "lsb_11.6.tar.xz",
+     "asset": "lsb_11.6.tar.xz",
+     "role": "source",
+     "sha256": "3030d688a4726ecfd1d2ebb018167a5662608e70362e72188bb6f1aefadb13c1",
+     "size": 39012,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "mpg123_1.32.5-1ubuntu1.1.debian.tar.xz",
+     "asset": "mpg123_1.32.5-1ubuntu1.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "b82502b87d031e5f9f49eef0d90e59bc94eba737bcc1aa3e6a8e3a665ea6774a",
+     "size": 35592,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "mpg123_1.32.5-1ubuntu1.1.dsc",
+     "asset": "mpg123_1.32.5-1ubuntu1.1.dsc",
+     "role": "source",
+     "sha256": "10c771ac9362ddfa6b863740cc541a3d1b88841908231a28b87b49f66974cab6",
+     "size": 2479,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "mpg123_1.32.5.orig.tar.xz",
+     "asset": "mpg123_1.32.5.orig.tar.xz",
+     "role": "source",
+     "sha256": "04d20ed3ae6aad576a0ccec4a851b9f142afa56ef20e82f1bf610c4e8bcd8579",
+     "size": 927136,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ncurses_6.4_20240113-1ubuntu2.2.debian.tar.xz",
+     "asset": "ncurses_6.4_20240113-1ubuntu2.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "c7bbb8483d7ec358fb925a370575d8ebef63d6e455edce140de2ca7b86cf98d1",
+     "size": 50532,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ncurses_6.4_20240113-1ubuntu2.2.dsc",
+     "asset": "ncurses_6.4_20240113-1ubuntu2.2.dsc",
+     "role": "source",
+     "sha256": "a7dea4604db5c8bc113eda2c4a7353f357618a74d96e404ae98655128e2f03ec",
+     "size": 3942,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ncurses_6.4_20240113.orig.tar.gz",
+     "asset": "ncurses_6.4_20240113.orig.tar.gz",
+     "role": "source",
+     "sha256": "37a12a0f8ae2605012c9a164dd286b0cfa02b51b5055836d09eb3d597fc351b1",
+     "size": 3688489,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ncurses_6.4_20240113.orig.tar.gz.asc",
+     "asset": "ncurses_6.4_20240113.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "b70cfa4f155f61dfa7c085ad1e3f90c73132ad198764d7793a44cd7fdca51f1b",
+     "size": 729,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "nftables_1.0.9-1ubuntu0.2.debian.tar.xz",
+     "asset": "nftables_1.0.9-1ubuntu0.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "1b311f10e13e298046f432777878d7517667154c315063b5a3d530c8fa502999",
+     "size": 24224,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "nftables_1.0.9-1ubuntu0.2.dsc",
+     "asset": "nftables_1.0.9-1ubuntu0.2.dsc",
+     "role": "source",
+     "sha256": "8c76fd913ead5deb530e8bed1d0a31c23a336c0f2e419848bd7cdb3bd95c6351",
+     "size": 2437,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "nftables_1.0.9.orig.tar.xz",
+     "asset": "nftables_1.0.9.orig.tar.xz",
+     "role": "source",
+     "sha256": "a3c304cd9ba061239ee0474f9afb938a9bb99d89b960246f66f0c3a0a85e14cd",
+     "size": 971968,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+     "asset": "nghttp2_1.59.0-1ubuntu0.5.debian.tar.xz",
+     "role": "source",
+     "sha256": "74e6c74bc1c03bddd5991792a2e3b6c90e77333fee7723e26d824556379bc90d",
+     "size": 19068,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "nghttp2_1.59.0-1ubuntu0.5.dsc",
+     "asset": "nghttp2_1.59.0-1ubuntu0.5.dsc",
+     "role": "source",
+     "sha256": "40e5ca47a24ac0e2512912d4c8bd3a3c5cab6f16027f7000784788029557da17",
+     "size": 2624,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "nghttp2_1.59.0.orig.tar.gz",
+     "asset": "nghttp2_1.59.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "0dd5c980f1262ff5f03676fd99f46f250b66c842f7d864fa1ca9f8453e5f8868",
+     "size": 1055492,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "openldap_2.6.10_dfsg-0ubuntu0.24.04.1.debian.tar.xz",
+     "asset": "openldap_2.6.10_dfsg-0ubuntu0.24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "91bdd643954645ce8ba51152516831ce4dcb497a222b88a5df847c4780e5f79e",
+     "size": 191132,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "openldap_2.6.10_dfsg-0ubuntu0.24.04.1.dsc",
+     "asset": "openldap_2.6.10_dfsg-0ubuntu0.24.04.1.dsc",
+     "role": "source",
+     "sha256": "63be3643ff4157d84ef8bd9763fb7252695ceaea46773277600377417ecd21de",
+     "size": 3653,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "openldap_2.6.10_dfsg.orig.tar.xz",
+     "asset": "openldap_2.6.10_dfsg.orig.tar.xz",
+     "role": "source",
+     "sha256": "e871102bda1e42155fd4d6be4825a297e1c593cb0907b84fc7dde888dc847877",
+     "size": 3754560,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "option-ext-0.2.0.crate",
+     "asset": "option-ext-0.2.0.crate",
+     "role": "source",
+     "sha256": "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d",
+     "size": 7345,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "opus_1.4-1build1.debian.tar.xz",
+     "asset": "opus_1.4-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "cea2249c7aa45747ef64e8a10ae5f3f40eb7e895e2acfff44dceaf453eed6da3",
+     "size": 109268,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "opus_1.4-1build1.dsc",
+     "asset": "opus_1.4-1build1.dsc",
+     "role": "source",
+     "sha256": "873892e1f22d3297a79adbec277e53da490da249855ba1b69f19431d9ef806bf",
+     "size": 2271,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "opus_1.4.orig.tar.gz",
+     "asset": "opus_1.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "c9b32b4253be5ae63d1ff16eea06b94b5f0f2951b7a02aceef58e3a3ce49c51f",
+     "size": 1063408,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "orc_0.4.38-1ubuntu0.1.debian.tar.xz",
+     "asset": "orc_0.4.38-1ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "b2ec203c6eec26131e46d0f42078a656c707e59443de79e2d93ecc28c7a5dedf",
+     "size": 14488,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "orc_0.4.38-1ubuntu0.1.dsc",
+     "asset": "orc_0.4.38-1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "66d2cf76265eeb710c65436b578a7043c3e1665cc74e517b7bf73d55470415c2",
+     "size": 2571,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "orc_0.4.38.orig.tar.xz",
+     "asset": "orc_0.4.38.orig.tar.xz",
+     "role": "source",
+     "sha256": "a55a98d4772567aa3faed8fb84d540c3db77eaba16d3e2e10b044fbc9228668d",
+     "size": 227152,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "orc_0.4.38.orig.tar.xz.asc",
+     "asset": "orc_0.4.38.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "6c96eb2daccefc923028fdb128f6b2131c151f27eae5c503d1ecd29b44409a51",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.debian.tar.xz",
+     "asset": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "7359f1275f26b117dded52aca60a5c5ddfa5a0587880d5e4125855d2efec5971",
+     "size": 43524,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.dsc",
+     "asset": "pango1.0_1.52.1_ds-1ubuntu0.24.04.1.dsc",
+     "role": "source",
+     "sha256": "1cf6c41c3152ef84e4b1f1774ce7da71735c91d027ab7957311f82c73efa15a8",
+     "size": 3653,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pango1.0_1.52.1_ds.orig.tar.xz",
+     "asset": "pango1.0_1.52.1_ds.orig.tar.xz",
+     "role": "source",
+     "sha256": "12d67d8182cbb2ae427406df9bab5ce2ff5619102bf2a0fc6331d80a9914b139",
+     "size": 1738052,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "perl_5.38.2-3.2ubuntu0.9.debian.tar.xz",
+     "asset": "perl_5.38.2-3.2ubuntu0.9.debian.tar.xz",
+     "role": "source",
+     "sha256": "6b6f751c6441ca7b1e9a765493f8b8c54f2777d2a0c516901476086b3bd2804f",
+     "size": 196840,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "perl_5.38.2-3.2ubuntu0.9.dsc",
+     "asset": "perl_5.38.2-3.2ubuntu0.9.dsc",
+     "role": "source",
+     "sha256": "bb704e7bb59343fd7d0de0c0d4abcbe548a60641dcb379b8028a6c0d7623821b",
+     "size": 3036,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "perl_5.38.2.orig-regen-configure.tar.xz",
+     "asset": "perl_5.38.2.orig-regen-configure.tar.xz",
+     "role": "source",
+     "sha256": "4d1b34cc058f9963cb89785ecc040d57f6d7725cd83329cfa4ef8b27566454d2",
+     "size": 418808,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "perl_5.38.2.orig.tar.xz",
+     "asset": "perl_5.38.2.orig.tar.xz",
+     "role": "source",
+     "sha256": "d91115e90b896520e83d4de6b52f8254ef2b70a8d545ffab33200ea9f1cf29e8",
+     "size": 13679524,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pixman_0.42.2-1build1.diff.gz",
+     "asset": "pixman_0.42.2-1build1.diff.gz",
+     "role": "source",
+     "sha256": "fa53ab054cbf755ac80258f2b747b9b66c921f37e5e066bc7585058a6c58a1f9",
+     "size": 327276,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pixman_0.42.2-1build1.dsc",
+     "asset": "pixman_0.42.2-1build1.dsc",
+     "role": "source",
+     "sha256": "15369200fce8d64216d6f1b7968c8172982b03b2d0caf2372225a7f55e8f78b8",
+     "size": 2153,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pixman_0.42.2.orig.tar.gz",
+     "asset": "pixman_0.42.2.orig.tar.gz",
+     "role": "source",
+     "sha256": "ea1480efada2fd948bc75366f7c349e1c96d3297d09a3fe62626e38e234a625e",
+     "size": 959669,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pulseaudio_16.1_dfsg1-2ubuntu10.1.debian.tar.xz",
+     "asset": "pulseaudio_16.1_dfsg1-2ubuntu10.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "80db1588384392c47d3233e670ca1e25e8096fd4f37e1160f3b476bc61b9668c",
+     "size": 98660,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pulseaudio_16.1_dfsg1-2ubuntu10.1.dsc",
+     "asset": "pulseaudio_16.1_dfsg1-2ubuntu10.1.dsc",
+     "role": "source",
+     "sha256": "12ba094e43fb9e39de87647cf4c353a3b8c8a1ba48a419e812ab5f9b9ed936d3",
+     "size": 3865,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pulseaudio_16.1_dfsg1.orig.tar.xz",
+     "asset": "pulseaudio_16.1_dfsg1.orig.tar.xz",
+     "role": "source",
+     "sha256": "e471c61c47b6d95089be52a5122c87161a695b60534a0c8a36fe344310fd3d06",
+     "size": 1437216,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "pyinstaller-6.22.3.tar.gz",
+     "asset": "pyinstaller-6.22.3.tar.gz",
+     "role": "source",
+     "sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+     "size": 4437180,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "r-efi-5.2.0.crate",
+     "asset": "r-efi-5.2.0.crate",
+     "role": "source",
+     "sha256": "74765f6d916ee2faa39bc8e68e4f3ed8949b48cccdac59983d287a7cb71ce9c5",
+     "size": 64764,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "rtmpdump_2.4_20151223.gitfa8646d.1-2build7.debian.tar.xz",
+     "asset": "rtmpdump_2.4_20151223.gitfa8646d.1-2build7.debian.tar.xz",
+     "role": "source",
+     "sha256": "bbc24a32c42f37238190944ecfc640387373d7dfa8e570fa23353d6a1f0e3d0b",
+     "size": 8464,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "rtmpdump_2.4_20151223.gitfa8646d.1-2build7.dsc",
+     "asset": "rtmpdump_2.4_20151223.gitfa8646d.1-2build7.dsc",
+     "role": "source",
+     "sha256": "076006f9c26e898a8da252ee8dbd6f04252833fac08898b9fd9344ccba848853",
+     "size": 2439,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "rtmpdump_2.4_20151223.gitfa8646d.1.orig.tar.gz",
+     "asset": "rtmpdump_2.4_20151223.gitfa8646d.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "5c032f5c8cc2937eb55a81a94effdfed3b0a0304b6376147b86f951e225e3ab5",
+     "size": 142213,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "runc-app_1.3.4-0ubuntu1_24.04.1.debian.tar.xz",
+     "asset": "runc-app_1.3.4-0ubuntu1_24.04.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "172dce51723d51c9d08759d8ca8f48f7cb4b1cfac80dc7e17b9f360833f38055",
+     "size": 7076,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "runc-app_1.3.4-0ubuntu1_24.04.1.dsc",
+     "asset": "runc-app_1.3.4-0ubuntu1_24.04.1.dsc",
+     "role": "source",
+     "sha256": "a1f65e9274885e1d90af58e41fc2066bff27acc1e8c12d12f6c8b62ffddcace9",
+     "size": 2108,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "runc-app_1.3.4.orig.tar.gz",
+     "asset": "runc-app_1.3.4.orig.tar.gz",
+     "role": "source",
+     "sha256": "a9f9646c4c8990239f6462b408b22d9aa40ba0473a9fc642b9d6576126495eee",
+     "size": 2899974,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "scowl_2020.12.07-2.debian.tar.xz",
+     "asset": "scowl_2020.12.07-2.debian.tar.xz",
+     "role": "source",
+     "sha256": "17a60633b2ec2b1af1595e1c48008a9deeb9ce8f12754a4ef9c6594daa194df2",
+     "size": 17016,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "scowl_2020.12.07-2.dsc",
+     "asset": "scowl_2020.12.07-2.dsc",
+     "role": "source",
+     "sha256": "d77d3646d84d2b18b4950c8d5719567dc8c79595d153e410ee1b534a92c3d03c",
+     "size": 2943,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "scowl_2020.12.07.orig.tar.gz",
+     "asset": "scowl_2020.12.07.orig.tar.gz",
+     "role": "source",
+     "sha256": "5587667caa20c4891390c2d42dbb4d5c4c3f41bee77af1457ece3ba23fb859cc",
+     "size": 2569810,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "selectors-0.36.1.crate",
+     "asset": "selectors-0.36.1.crate",
+     "role": "source",
+     "sha256": "c5d9c0c92a92d33f08817311cf3f2c29a3538a8240e94a6a3c622ce652d7e00c",
+     "size": 69832,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "self_cell-1.3.0.crate",
+     "asset": "self_cell-1.3.0.crate",
+     "role": "source",
+     "sha256": "2ab42ca02749e120097e328d91d415325bdf43b1c72c4c8badf37375fe40a813",
+     "size": 23869,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "session-migration_0.3.9build1.dsc",
+     "asset": "session-migration_0.3.9build1.dsc",
+     "role": "source",
+     "sha256": "fd85321dd895e44274133691e4f80e206d168f493146d30c02faaaa5cc30a9b8",
+     "size": 1768,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "session-migration_0.3.9build1.tar.xz",
+     "asset": "session-migration_0.3.9build1.tar.xz",
+     "role": "source",
+     "sha256": "5da5679f82972029abd4e586a6a34461232e459777879011e1055b218d706951",
+     "size": 13472,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "shared-mime-info_2.4-4.debian.tar.xz",
+     "asset": "shared-mime-info_2.4-4.debian.tar.xz",
+     "role": "source",
+     "sha256": "25ff713e521dd6b29be2ab3e06e85f25231a6cbd46c4bb3abcb3ecaa7b31823c",
+     "size": 10688,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "shared-mime-info_2.4-4.dsc",
+     "asset": "shared-mime-info_2.4-4.dsc",
+     "role": "source",
+     "sha256": "29fbbd4fa08447241506ab6f6cde7ae4ff47d4578b46a86a65f96bf68fe56514",
+     "size": 2237,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "shared-mime-info_2.4.orig.tar.bz2",
+     "asset": "shared-mime-info_2.4.orig.tar.bz2",
+     "role": "source",
+     "sha256": "32dc32ae39ff1c1bf8434dd3b36770b48538a1772bc0298509d034f057005992",
+     "size": 7096347,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "slang2_2.3.3-3ubuntu0.1.debian.tar.xz",
+     "asset": "slang2_2.3.3-3ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "b6f03dda9dfafe0b96e653a20013c24160f115e46718a702efa7e895a7e93c70",
+     "size": 61060,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "slang2_2.3.3-3ubuntu0.1.dsc",
+     "asset": "slang2_2.3.3-3ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "c4f8287325615942f69de8cfff1d90aaaabf3dd299645085f78dd4614e336e00",
+     "size": 1801,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "slang2_2.3.3.orig.tar.xz",
+     "asset": "slang2_2.3.3.orig.tar.xz",
+     "role": "source",
+     "sha256": "d86128b264933ad88c295b3a58127c2f29c8cb68334dd2e6a310b0a36436c64f",
+     "size": 1347116,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "speex_1.2.1-2ubuntu2.24.04.2.debian.tar.xz",
+     "asset": "speex_1.2.1-2ubuntu2.24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "e0fdfd6bb457b193b312dee75f5a8f31dbbdb5cb9689c1c7533b9cd713e78f9e",
+     "size": 11816,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "speex_1.2.1-2ubuntu2.24.04.2.dsc",
+     "asset": "speex_1.2.1-2ubuntu2.24.04.2.dsc",
+     "role": "source",
+     "sha256": "0153f1518d4efe0905f134a25fc24766e99971921113ec4c3895616bae1230b2",
+     "size": 2152,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "speex_1.2.1.orig.tar.gz",
+     "asset": "speex_1.2.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "4b44d4f2b38a370a2d98a78329fefc56a0cf93d1c1be70029217baae6628feea",
+     "size": 1043278,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "speex_1.2.1.orig.tar.gz.asc",
+     "asset": "speex_1.2.1.orig.tar.gz.asc",
+     "role": "source",
+     "sha256": "7d0457864f7dc83f05749b8ebeeafb1192b15f1643b08c38e8084e856a0d7b7f",
+     "size": 488,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "taglib_1.13.1-1ubuntu0.1.debian.tar.xz",
+     "asset": "taglib_1.13.1-1ubuntu0.1.debian.tar.xz",
+     "role": "source",
+     "sha256": "ab309aad05ae1b1afcfdb9e4d570c198d9c388b1e9364f832f0c36286e435e37",
+     "size": 35152,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "taglib_1.13.1-1ubuntu0.1.dsc",
+     "asset": "taglib_1.13.1-1ubuntu0.1.dsc",
+     "role": "source",
+     "sha256": "5a6b23da3f215183bc9a8fb35b1c874332406ed289e79fa634225e17de6b1a69",
+     "size": 2465,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "taglib_1.13.1.orig.tar.gz",
+     "asset": "taglib_1.13.1.orig.tar.gz",
+     "role": "source",
+     "sha256": "c8da2b10f1bfec2cd7dbfcd33f4a2338db0765d851a50583d410bacf055cfd0b",
+     "size": 1372618,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "twolame_0.4.0-2build3.debian.tar.xz",
+     "asset": "twolame_0.4.0-2build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "43300b80eb82e6d613cd66d4f75b7be6fa4aa81db93e8186570570a1cba62c8f",
+     "size": 5000,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "twolame_0.4.0-2build3.dsc",
+     "asset": "twolame_0.4.0-2build3.dsc",
+     "role": "source",
+     "sha256": "d5f899439133a15a274ed57eb9e9444ec9d4b764e0a58c315672cbdbf8805455",
+     "size": 2180,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "twolame_0.4.0.orig.tar.gz",
+     "asset": "twolame_0.4.0.orig.tar.gz",
+     "role": "source",
+     "sha256": "cc35424f6019a88c6f52570b63e1baf50f62963a3eac52a03a800bb070d7c87d",
+     "size": 890908,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ubuntu-themes_24.04-0ubuntu1.diff.gz",
+     "asset": "ubuntu-themes_24.04-0ubuntu1.diff.gz",
+     "role": "source",
+     "sha256": "42aad78dc266939acca951cfc51f80bc642c926342804aba5fc2aac378251161",
+     "size": 29165,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ubuntu-themes_24.04-0ubuntu1.dsc",
+     "asset": "ubuntu-themes_24.04-0ubuntu1.dsc",
+     "role": "source",
+     "sha256": "fd15298ac63bf1500daf7e2c02b7a536e86cebc8d5d951ba0fbcd240c6c98e6a",
+     "size": 2192,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "ubuntu-themes_24.04.orig.tar.gz",
+     "asset": "ubuntu-themes_24.04.orig.tar.gz",
+     "role": "source",
+     "sha256": "fd2330c0369251ef3a49735eed4f5287b4b3ce50b8c8e5d503ebab008c5e0f19",
+     "size": 11151801,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "v4l-utils_1.26.1-4build3.debian.tar.xz",
+     "asset": "v4l-utils_1.26.1-4build3.debian.tar.xz",
+     "role": "source",
+     "sha256": "3651bd274e6d805fb095ffb037cf02f4e02d572ae30e1828e10aa68aaee26cb0",
+     "size": 23356,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "v4l-utils_1.26.1-4build3.dsc",
+     "asset": "v4l-utils_1.26.1-4build3.dsc",
+     "role": "source",
+     "sha256": "af5b98aec10a45f61a1aad5e0678607cddc26ab2c43faaa0e67f75eacb887855",
+     "size": 3349,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "v4l-utils_1.26.1.orig.tar.xz",
+     "asset": "v4l-utils_1.26.1.orig.tar.xz",
+     "role": "source",
+     "sha256": "4a71608c0ef7df2931176989e6d32b445c0bdc1030a2376d929c8ca6e550ec4e",
+     "size": 1192312,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "v4l-utils_1.26.1.orig.tar.xz.asc",
+     "asset": "v4l-utils_1.26.1.orig.tar.xz.asc",
+     "role": "source",
+     "sha256": "1b1360d428f2e8154dce5f454efb01a22c1b5bbdcf2572e658db0e64f8bfc5b7",
+     "size": 833,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "wavpack_5.6.0-1build1.debian.tar.xz",
+     "asset": "wavpack_5.6.0-1build1.debian.tar.xz",
+     "role": "source",
+     "sha256": "c8478a405c7858f3b9c4bd2ea23f0f33831dc683b604a75d625f781d0facffa6",
+     "size": 6744,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "wavpack_5.6.0-1build1.dsc",
+     "asset": "wavpack_5.6.0-1build1.dsc",
+     "role": "source",
+     "sha256": "b48beca3a84f31f8861f1582aaba691eafe3be106c0dd3304d8202d913baa85b",
+     "size": 2191,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "wavpack_5.6.0.orig.tar.bz2",
+     "asset": "wavpack_5.6.0.orig.tar.bz2",
+     "role": "source",
+     "sha256": "8cbfa15927d29bcf953db35c0cfca7424344ff43ebe4083daf161577fb839cc1",
+     "size": 868207,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.debian.tar.xz",
+     "asset": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.debian.tar.xz",
+     "role": "source",
+     "sha256": "45f21a67a77e4b24ebecc770405829358f6b3b37533270d6537895555ca64add",
+     "size": 94600,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.dsc",
+     "asset": "webkit2gtk_2.52.6-0ubuntu0.24.04.2.dsc",
+     "role": "source",
+     "sha256": "056d410816485cd285bb88922f44bb66c58215d4e7548637eb2d6f1a6fa6c44c",
+     "size": 4264,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "webkit2gtk_2.52.6.orig.tar.xz",
+     "asset": "webkit2gtk_2.52.6.orig.tar.xz",
+     "role": "source",
+     "sha256": "179a2ea3f8f6edd4be7f31fdc55afc57bd0729f1fba648c61d4181539ac116fc",
+     "size": 65746000,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "xdg-dbus-proxy_0.1.5-1ubuntu0.3.debian.tar.xz",
+     "asset": "xdg-dbus-proxy_0.1.5-1ubuntu0.3.debian.tar.xz",
+     "role": "source",
+     "sha256": "1f7a4252b3280980cc7ce21f8f05129bdcc77b017c62ce5858ffbdc88bb3d013",
+     "size": 14324,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "xdg-dbus-proxy_0.1.5-1ubuntu0.3.dsc",
+     "asset": "xdg-dbus-proxy_0.1.5-1ubuntu0.3.dsc",
+     "role": "source",
+     "sha256": "2cba05779bdb21ee844b04e236842f85f0c6d5f6fc81a1b3ba256ed3175d1bd5",
+     "size": 2318,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "xdg-dbus-proxy_0.1.5.orig.tar.xz",
+     "asset": "xdg-dbus-proxy_0.1.5.orig.tar.xz",
+     "role": "source",
+     "sha256": "061dcfaf8a0650e5fd9d5432dfe88bda749ea0d079dc136304bfecfbce0661fb",
+     "size": 124780,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "xorg_7.7_23ubuntu3.dsc",
+     "asset": "xorg_7.7_23ubuntu3.dsc",
+     "role": "source",
+     "sha256": "83029cdf144892fb8499aecf79d8db7d1a97df2a14bbd1d2b1bc020689987e5f",
+     "size": 2095,
+     "build_artifact": "snap-sources"
+    },
+    {
+     "file": "xorg_7.7_23ubuntu3.tar.gz",
+     "asset": "xorg_7.7_23ubuntu3.tar.gz",
+     "role": "source",
+     "sha256": "4c1a8ef4fdda98d91ca2eebaeba91f39e9c8bfd633a21763ae366595b86dd53a",
+     "size": 301634,
+     "build_artifact": "snap-sources"
+    }
+   ]
   }
  }
 }
