@@ -1,0 +1,146 @@
+{
+ "artifact_sha256": "164df559a1a9661147433a74c4b97372b44fac50d0388b6e9eaf3589cfa17358",
+ "audited_at": "2027-01-02T10:36:32Z",
+ "auditor": "independent agent (Claude)",
+ "findings": [
+  {
+   "evidence": "os-store 10.1-saved-transcript.txt 667c793d; 10.1-nosaved-transcript.txt d596d4f7; 9.2-transcript.txt b297703c",
+   "id": "SN-1",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (owner ruling 2027-01-02; Major by the false-credential-statement rule, ruled Minor by the owner): Keyring named as cause and remedy in the snap's key-file store (10.1 mismatch, key lost, 9.2 unavailable)"
+  },
+  {
+   "evidence": "a-snap/shots/f1-page.txt b68fc865",
+   "id": "SN-2",
+   "severity": "minor",
+   "status": "open",
+   "title": "Not-signed-in page: once the page has asked, the text still points to 'the button below', which the code has replaced; 'press Start & open' loops on the strict snap"
+  },
+  {
+   "evidence": "a-snap/shots/g7-folders-launcher.png eee4c379",
+   "id": "SN-3",
+   "severity": "minor",
+   "status": "open",
+   "title": "Folders view lists only the portal path it tells the user not to use"
+  },
+  {
+   "evidence": "a-snap/uninstall-d1.txt 7dcc60de; shots/ret1.txt 673ee095",
+   "id": "SN-4",
+   "severity": "minor",
+   "status": "open",
+   "title": "Retention text omits snapd's automatic snapshot on snap remove (L-4 class)"
+  },
+  {
+   "evidence": "a-snap/shots/r1-agents.txt 98faef3e",
+   "id": "L-14",
+   "severity": "minor",
+   "status": "open",
+   "title": "Launcher agents list prefixes grants with 'May read:'"
+  },
+  {
+   "evidence": "a-snap/shots/l16-activity.txt 5ea24e3e",
+   "id": "L-16",
+   "severity": "minor",
+   "status": "open",
+   "title": "Activity empty after an approved install"
+  },
+  {
+   "evidence": "a-snap/shots/e1-wrong-key.txt 7e34b15a",
+   "id": "L-7",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "401 framed as 'did not answer like a model server'"
+  },
+  {
+   "evidence": "a-snap/shots",
+   "id": "L-8",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Cmd-K hint on Linux"
+  },
+  {
+   "evidence": "a-snap/shots",
+   "id": "L-9",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'N of 4 left' over five steps"
+  },
+  {
+   "evidence": "a-snap/shots/r1-home.txt",
+   "id": "L-10",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "'Release, release line r0-prime.'"
+  },
+  {
+   "evidence": "a-snap/shots",
+   "id": "L-12",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "Other product names (ReDevOps, Projects)"
+  },
+  {
+   "evidence": "a-snap/shots",
+   "id": "SNAP-c6",
+   "severity": "cosmetic",
+   "status": "open",
+   "title": "127.0.0.1 labelled 'Inside your network'"
+  },
+  {
+   "evidence": "runner run 53280847988 views.txt da9a0f3c547e9730 (launcher AI agents, 10:03), shots/up2-agents-after.txt 8da63df9cef858fb; diagnostic run 53282871380 agdiag.txt 21578c176fa4f9f3 (after a reload: Connected, settings updated)",
+   "id": "SN-5",
+   "severity": "minor",
+   "status": "open",
+   "title": "KNOWN (owner ruling 2027-01-02; Major by the false-status rule, ruled Minor by the owner): after an upgrade, an agent whose client already uses the new settings is shown as 'Needs new settings' / 'Its client's settings no longer lead to this app' in a later run of the app (until it reaches that run again): the new settings are kept only when an in-app Agents listing runs while the agent is seen, and the Agents page does not refetch on navigation (stale 'Needs new settings' seconds after the agent reached the app) (arm64: same code; not hit in the arm64 test sequence, seen on amd64)"
+  }
+ ],
+ "findings_by_severity": {
+  "blocker": 0,
+  "cosmetic": 6,
+  "major": 0,
+  "minor": 7
+ },
+ "harness": {
+  "commit": "a911101de602e286262627fa17fd5f3e8e3ac726",
+  "dirty": false
+ },
+ "harness_defects": [
+  {
+   "id": "H-1"
+  },
+  {
+   "id": "H-2"
+  },
+  {
+   "id": "H-3"
+  },
+  {
+   "id": "H-4"
+  },
+  {
+   "id": "H-5"
+  },
+  {
+   "id": "H-6"
+  },
+  {
+   "id": "H-7"
+  },
+  {
+   "id": "H-8"
+  },
+  {
+   "id": "H-9"
+  }
+ ],
+ "os_version": "Ubuntu 24.04 (arm64, Lima vz), snapd from the Store",
+ "real_build": true,
+ "real_credential_store": true,
+ "real_ui": true,
+ "report_path": "audit-reports/164df559a1a9661147433a74c4b97372b44fac50d0388b6e9eaf3589cfa17358/snap-arm64.md",
+ "report_sha256": "abda3bfff4325593e24e46696bcf3ca8920e0f16efe48cf77d1aaf637ae7c027",
+ "schema": "redevops.real-build-audit/1",
+ "scratch_instance": false,
+ "source_commit": "29e29c73fc8e2941f107db9954f6d668b0a6640e"
+}
