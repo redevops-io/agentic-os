@@ -512,6 +512,46 @@ def test_a_deb_is_read_from_its_control_file_and_its_programs(tmp_path):
         ia.inspect(_deb(tmp_path, "amd64", 183), tmp_path)          # a control file that says amd64 over arm64 programs
 
 
+REFUSED_LINK = "ERROR: Dangerous link path was ignored : Agentic Apps R0-prime/Applications : /Applications\n"
+
+
+def _fake_7z(monkeypatch, rc: int, stderr: str, programs: bool = True):
+    """7-Zip as the CI runner's 23.01 behaves on a disk image: it unpacks the bundle, refuses the /Applications shortcut and exits 2."""
+    def run(cmd, **kw):
+        out = Path(next(a for a in cmd if a.startswith("-o"))[2:])
+        if programs:
+            macos = out / "Agentic Apps R0-prime" / "Agentic Apps R0-prime.app" / "Contents" / "MacOS"
+            macos.mkdir(parents=True)
+            for n in ("agentic-r0prime", "redevops-sidecar"):
+                (macos / n).write_bytes(struct.pack("<II", 0xFEEDFACF, 0x0100000C) + b"\0" * 64)
+        return subprocess.CompletedProcess(cmd, rc, b"Sub items Errors: %d\n" % stderr.count("ERROR"), stderr.encode())
+    monkeypatch.setattr(ia.shutil, "which", lambda t: "/usr/bin/" + t)
+    monkeypatch.setattr(ia.subprocess, "run", run)
+
+
+def test_a_disk_image_whose_only_error_is_the_refused_applications_link_is_read(tmp_path, monkeypatch):
+    dmg = tmp_path / "Agentic Apps R0-prime_0.1.12_aarch64.dmg"
+    dmg.write_bytes(b"koly")
+    _fake_7z(monkeypatch, 2, REFUSED_LINK)
+    r = ia.inspect(dmg, tmp_path)
+    assert (r["os"], r["arch"]) == ("darwin", "arm64")
+    assert ia.only_refused_links(2, REFUSED_LINK + "Sub items Errors: 1\n")
+    for rc, out in ((2, REFUSED_LINK + "Sub items Errors: 2\n"), (2, REFUSED_LINK + "ERROR: CRC Failed : a/b\nSub items Errors: 2\n"),
+                    (2, REFUSED_LINK), (2, ""), (1, REFUSED_LINK + "Sub items Errors: 1\n"), (7, "")):
+        assert not ia.only_refused_links(rc, out), (rc, out)
+
+
+def test_a_disk_image_with_any_other_7z_error_or_no_programs_is_still_refused(tmp_path, monkeypatch):
+    dmg = tmp_path / "Agentic Apps R0-prime_0.1.12_aarch64.dmg"
+    dmg.write_bytes(b"koly")
+    _fake_7z(monkeypatch, 2, REFUSED_LINK + "ERROR: Data Error : Agentic Apps R0-prime/x\n")
+    with pytest.raises(ia.Unreadable, match="exited 2"):
+        ia.inspect(dmg, tmp_path)
+    _fake_7z(monkeypatch, 2, REFUSED_LINK, programs=False)
+    with pytest.raises(ia.Unreadable):
+        ia.inspect(dmg, tmp_path)
+
+
 def test_an_unknown_tag_and_an_unreadable_installer_are_refused(tmp_path):
     assert ia.check("windows-riscv", [])[1]
     junk = tmp_path / "Agentic.Apps.R0-prime_0.1.12_x64-setup.exe"
