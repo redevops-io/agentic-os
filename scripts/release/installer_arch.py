@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -101,13 +102,28 @@ def _head(path: Path, n: int = 65536) -> bytes:
         return f.read(n)
 
 
-def _run(cmd: list, cwd=None) -> str:
+_REFUSED_LINK = re.compile(r"^ERROR: Dangerous (?:symbolic )?link path was ignored : (.*?) : (.*)$", re.M)
+
+
+def only_refused_links(returncode: int, output: str) -> bool:
+    """True when a 7-Zip run that exited 2 left out nothing but links it refused to create (a disk image's usual /Applications
+    shortcut; 7-Zip 23.01 on the CI runner exits 2 for it even with -snld). Same rule as privacy_scan.refused_links: every ERROR line
+    is such a link and the error count says so. Anything else is not an opened installer."""
+    links = _REFUSED_LINK.findall(output)
+    errors = [ln for ln in output.splitlines() if ln.startswith("ERROR")]
+    counted = re.search(r"^Sub items Errors: (\d+)", output, re.M)
+    return returncode == 2 and bool(links) and len(errors) == len(links) and bool(counted) and int(counted.group(1)) == len(links)
+
+
+def _run(cmd: list, cwd=None, links_may_be_refused: bool = False) -> str:
     tool = (shutil.which("7zz") or shutil.which("7z")) if cmd[0] == "7z" else shutil.which(cmd[0])     # 7-Zip 2x (7zz) opens every NSIS method
     if tool is None:
         raise Unreadable(f"{cmd[0]} is not installed: the installer cannot be opened")
     r = subprocess.run([tool, *cmd[1:]], cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True, timeout=TOOL_TIMEOUT_S)
     if r.returncode != 0:
-        raise Unreadable(f"{cmd[0]} exited {r.returncode}: {r.stderr.decode('utf-8', 'replace')[-300:]}")
+        both = (r.stdout + b"\n" + r.stderr).decode("utf-8", "replace")
+        if not (links_may_be_refused and only_refused_links(r.returncode, both)):
+            raise Unreadable(f"{cmd[0]} exited {r.returncode}: {r.stderr.decode('utf-8', 'replace')[-300:]}")
     return r.stdout.decode("utf-8", "replace")
 
 
@@ -187,7 +203,7 @@ def inspect(path: Path, work: Path | None = None) -> dict:
                 readings[f"{k} {p.name} ELF"] = elf_machine(_head(p))
         elif name.endswith(".dmg"):
             os_ = "darwin"
-            _run(["7z", "x", "-y", "-snld", "-o" + str(tmp), str(path)])
+            _run(["7z", "x", "-y", "-snld", "-o" + str(tmp), str(path)], links_may_be_refused=True)   # the launcher and sidecar must still both be found
             found = {k: p for k, p in _programs(tmp).items() if "/Contents/" in p.as_posix()}
             _need_both(found, path.name)
             for k, p in sorted(found.items()):
